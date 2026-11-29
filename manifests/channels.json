@@ -41,6 +41,16 @@
           "rpm_sha256": "bcc04b56fad624f703d31935f9efc2a7a681ea93b11a7ab3369b2e573826132d",
           "state": "active",
           "not_before": null
+        },
+        {
+          "version": "3.0.0-beta.30",
+          "source_sha": "21d905a328bb7141167bc6dbe20fdb65588e0420",
+          "source_release_id": 462252345,
+          "package_release_id": 462254390,
+          "deb_sha256": "b5e3b936c19509d03ff774bed79b9f70e6b9bbcf5befa9ef3292e62ff1428d9a",
+          "rpm_sha256": "1844744d6ce53cb24a97b40accac420c0d837f7b20ecc5da7582bc012ebf09cf",
+          "state": "active",
+          "not_before": null
         }
       ],
       "retirement": {
@@ -49,10 +59,10 @@
         "not_before": null
       },
       "publication": {
-        "operation": "remove_payloads",
-        "audit_release_id": 456314413,
-        "base_audit_release_id": 456300263,
-        "target_version": "3.0.0-beta.22"
+        "operation": "add_release",
+        "audit_release_id": 462254390,
+        "base_audit_release_id": 456314413,
+        "target_version": "3.0.0-beta.30"
       }
     },
     "stable": {
