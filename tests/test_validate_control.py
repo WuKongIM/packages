@@ -61,6 +61,7 @@ def copied_control_root() -> Iterator[Path]:
         root = Path(temporary)
         for relative in ("keys", "manifests", "site"):
             shutil.copytree(ROOT / relative, root / relative)
+        (root / "manifests" / "stable-pages.json").unlink(missing_ok=True)
         yield root
 
 
