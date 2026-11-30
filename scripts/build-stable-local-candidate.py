@@ -113,10 +113,9 @@ def main(argv: list[str] | None = None) -> int:
         [
             sys.executable, str(ROOT / "scripts/verify-source-attestations.py"),
             "--channel", "stable",
-            "--resolution", str(source_dir / "resolution.json"),
-            "--assets-dir", str(source_dir / "assets"),
-            "--output-dir", str(source_dir / "attestations"),
-            "--token-env", args.token_env,
+            "--receipt", str(source_dir / "resolution.json"),
+            "--asset-dir", str(source_dir / "assets"),
+            "--evidence-dir", str(source_dir / "attestations"),
         ],
         stdout_path=work / "attestation-verification.json",
     )
@@ -144,8 +143,8 @@ def main(argv: list[str] | None = None) -> int:
             [
                 "python3", "/control/scripts/verify-source-package-metadata.py",
                 "--channel", "stable",
-                "--resolution", "/source/resolution.json",
-                "--assets-dir", "/source/assets",
+                "--receipt", "/source/resolution.json",
+                "--asset-dir", "/source/assets",
             ],
         ),
         stdout_path=source_dir / "metadata.json",
@@ -192,20 +191,46 @@ def main(argv: list[str] | None = None) -> int:
         ),
     )
 
-    # Derive canonical RPM signing allowlists (all new, none preserved).
+    # Derive canonical stable RPM signing allowlists from v2 inventories.
     allowlists_dir = stage_dir / "rpm-allowlists"
     allowlists_dir.mkdir(mode=0o755)
-    run(
-        [
-            sys.executable, str(ROOT / "scripts/derive-rpm-allowlists.py"),
-            "--inventory", str(stage_dir / "inventory.json"),
-            "--bootstrap-inventory", str(stage_dir / "bootstrap-inventory.json"),
-            "--repository-root", "rpm/stable/el/9/x86_64",
-            "--new-output", str(allowlists_dir / "rpm-new.json"),
-            "--signed-output", str(allowlists_dir / "rpm-signed.json"),
-            "--active-output", str(allowlists_dir / "rpm-active.json"),
-        ]
-    )
+    inv = json.loads((stage_dir / "inventory.json").read_text(encoding="utf-8"))
+    boot = json.loads((stage_dir / "bootstrap-inventory.json").read_text(encoding="utf-8"))
+    repo_root = stage_dir / "prepared/rpm/stable/el/9/x86_64"
+    rpm_prefix = "rpm/stable/el/9/x86_64/"
+    new_pkgs, signed_pkgs, active_paths = [], [], []
+    for entry in inv["payloads"]["rpm"]:
+        require(entry["path"].startswith(rpm_prefix), f"unexpected RPM path: {entry['path']}")
+        rel = entry["path"][len(rpm_prefix):]
+        pkg_path = repo_root / rel
+        pkg_sha = sha256_file(pkg_path)
+        pkg_size = pkg_path.stat().st_size
+        require(pkg_sha == entry["published_sha256"], f"RPM digest mismatch: {rel}")
+        rec = {"path": rel, "sha256": pkg_sha, "size": pkg_size}
+        (new_pkgs if entry["new"] else signed_pkgs).append(rec)
+        if entry["indexed"]:
+            active_paths.append(rel)
+    brpm = boot["packages"]["rpm"]
+    require(brpm["repository_path"].startswith(rpm_prefix), f"unexpected bootstrap RPM path: {brpm['repository_path']}")
+    brel = brpm["repository_path"][len(rpm_prefix):]
+    bpath = repo_root / brel
+    bsha = sha256_file(bpath)
+    bsize = bpath.stat().st_size
+    require(bsha == brpm["published_sha256"] and bsize == brpm["published_size"], "bootstrap RPM digest mismatch")
+    (new_pkgs if brpm["new"] else signed_pkgs).append({"path": brel, "sha256": bsha, "size": bsize})
+    active_paths.append(brel)
+    new_pkgs.sort(key=lambda x: x["path"])
+    signed_pkgs.sort(key=lambda x: x["path"])
+    active_paths.sort()
+    for fname, obj in (
+        ("rpm-new.json", {"packages": new_pkgs, "schema": "wukongim/rpm-package-allowlist/v1"}),
+        ("rpm-signed.json", {"packages": signed_pkgs, "schema": "wukongim/rpm-package-allowlist/v1"}),
+        ("rpm-active.json", {"paths": active_paths, "schema": "wukongim/rpm-active-allowlist/v1"}),
+    ):
+        (allowlists_dir / fname).write_text(
+            json.dumps(obj, sort_keys=True, separators=(",", ":")) + "\n",
+            encoding="utf-8",
+        )
 
     stable_keys = json.loads((ROOT / "manifests/stable-public-keys.json").read_text(encoding="utf-8"))
     apt_roles = stable_keys["apt"]
@@ -302,9 +327,6 @@ def main(argv: list[str] | None = None) -> int:
                   --rpm-tree /work/rpm-signed/tree --rpm-receipt /work/rpm-signed/rpm-signing.json \
                   --rpm-public-cert /control/keys/rpm-stable.asc \
                   --output-root /work/snapshot-root >/work/composition.json
-                cp /work/plan.json /work/snapshot-root/audit/plan.json
-                cp /work/apt-signed/apt-signing.json /work/snapshot-root/audit/apt-signing.json
-                cp /work/rpm-signed/rpm-signing.json /work/snapshot-root/audit/rpm-signing.json
                 python3 /control/scripts/verify-production-package-site.py \
                   --channel stable --offline-candidate \
                   --control-root /control --candidate-source-root /source \
@@ -320,7 +342,7 @@ def main(argv: list[str] | None = None) -> int:
                 archive="/work/wukongim-stable-${ver}-${snap}-candidate-site.tar"
                 receipt="/work/wukongim-stable-${ver}-${snap}-candidate-receipt.json"
                 python3 /control/scripts/archive-package-snapshot.py create \
-                  --input-dir /work/snapshot-root --output "$archive" >/work/archive-summary.json
+                  --source-dir /work/snapshot-root --archive "$archive" >/work/archive-summary.json
                 python3 /control/scripts/package-audit-receipt.py create \
                   --channel stable --offline-candidate \
                   --control-root /control --candidate-source-root /source \

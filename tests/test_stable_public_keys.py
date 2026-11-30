@@ -44,6 +44,7 @@ def control_root(*, registered=True):
         if registered:
             write(root, STABLE)
         else:
+            (root / 'manifests' / 'stable-pages.json').unlink(missing_ok=True)
             for family in ('apt', 'rpm'):
                 (root / STABLE[family]['public_key']).unlink()
         yield root

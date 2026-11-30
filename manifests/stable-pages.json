@@ -1,9 +1,24 @@
 {
   "schema": "wukongim.stable_pages_publication/v1",
-  "enabled": false,
-  "status": "awaiting_first_release",
+  "enabled": true,
+  "status": "ready",
   "site_limit_bytes": 786432000,
   "site_warning_bytes": 629145600,
-  "preview_audit_release_id": null,
-  "stable": null
+  "preview_audit_release_id": 462254390,
+  "stable": {
+    "version": "3.0.0",
+    "source_release_id": 463351345,
+    "source_sha": "696ad015301202a65594ac96fd2cc76634084465",
+    "audit_release_id": 463355706,
+    "seal_control_sha": "b918c9ea702efb8b7c36d8955d47fa77a8078a46",
+    "candidate_control_sha": "b918c9ea702efb8b7c36d8955d47fa77a8078a46",
+    "snapshot_sha256": "d33fc1f05d323cc04a2fa4ea1d1364dc55303a6f0f6fe11a570f89bf7482f3e5",
+    "plan_sha256": "0253c14415c074cd3e0af7d7b9366ba0c171104ac4d8644f6d2827cdac6a4884",
+    "archive_name": "wukongim-stable-3.0.0-d33fc1f05d323cc04a2fa4ea1d1364dc55303a6f0f6fe11a570f89bf7482f3e5-candidate-site.tar",
+    "archive_sha256": "859a1320e178ba547b195a3e7bd221eb7e3e681116af728005b97ad687bb8662",
+    "archive_size": 85454336,
+    "receipt_name": "wukongim-stable-3.0.0-d33fc1f05d323cc04a2fa4ea1d1364dc55303a6f0f6fe11a570f89bf7482f3e5-candidate-receipt.json",
+    "receipt_sha256": "95f1a0554f62e8aa2ba33e9ea5e15a4459c187ee830400352f334ae9583c7a87",
+    "receipt_size": 4149
+  }
 }
