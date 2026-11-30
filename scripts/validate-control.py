@@ -21,6 +21,7 @@ CHANNELS_SCHEMA = "wukongim.native_package_channels/v3"
 BOOTSTRAP_SCHEMA = "wukongim.native_package_bootstrap/v1"
 SIGNING_SCHEMA = "wukongim.native_package_signing/v3"
 STABLE_PUBLIC_KEYS_SCHEMA = "wukongim.stable_public_keys/v1"
+STABLE_PAGES_SCHEMA = "wukongim.stable_pages_publication/v1"
 SIGNING_TOOLCHAIN_SCHEMA = "wukongim.native_package_signing_toolchain/v1"
 TOOLCHAIN_SCHEMA = "wukongim.native_package_toolchain/v1"
 SOURCE_READ_SCHEMA = "wukongim.native_package_source_read/v1"
@@ -62,6 +63,31 @@ CHANNEL_FIELDS = {
 BOOTSTRAP_FIELDS = {"schema", "enabled", "version"}
 PREVIEW_FIELDS = {"enabled", "status", "releases", "retirement", "publication"}
 STABLE_FIELDS = {"enabled", "status", "releases"}
+STABLE_PAGES_FIELDS = {
+    "schema",
+    "enabled",
+    "status",
+    "site_limit_bytes",
+    "site_warning_bytes",
+    "preview_audit_release_id",
+    "stable",
+}
+STABLE_PAGES_RELEASE_FIELDS = {
+    "version",
+    "source_sha",
+    "source_release_id",
+    "audit_release_id",
+    "seal_control_sha",
+    "candidate_control_sha",
+    "snapshot_sha256",
+    "plan_sha256",
+    "archive_name",
+    "archive_sha256",
+    "archive_size",
+    "receipt_name",
+    "receipt_sha256",
+    "receipt_size",
+}
 RETIREMENT_FIELDS = {"phase", "version", "not_before"}
 PUBLICATION_FIELDS = {
     "audit_release_id",
@@ -946,6 +972,91 @@ def validate_bootstrap_site(root: Path, channels: dict[str, Any], signing: dict[
     require(total <= channels["site_limit_bytes"], "bootstrap site exceeds the hard Pages limit")
 
 
+def validate_stable_pages(root: Path, channels: dict[str, Any]) -> dict[str, Any] | None:
+    """Validate optional manifests/stable-pages.json without breaking historical roots."""
+    path = root / "manifests/stable-pages.json"
+    if not os.path.lexists(path):
+        return None
+    metadata = path.lstat()
+    require(
+        stat.S_ISREG(metadata.st_mode) and metadata.st_nlink == 1,
+        "stable-pages manifest must be a single-link regular file",
+    )
+    manifest = exact_fields(load_json(path), STABLE_PAGES_FIELDS, "stable-pages manifest")
+    require(
+        manifest["schema"] == STABLE_PAGES_SCHEMA,
+        f"stable-pages schema must be {STABLE_PAGES_SCHEMA}",
+    )
+    require(type(manifest["enabled"]) is bool, "stable-pages enabled must be boolean")
+    require(isinstance(manifest["status"], str), "stable-pages status must be a string")
+    require(
+        manifest["site_limit_bytes"] == SITE_LIMIT_BYTES,
+        f"stable-pages site_limit_bytes must remain {SITE_LIMIT_BYTES}",
+    )
+    require(
+        manifest["site_warning_bytes"] == SITE_WARNING_BYTES,
+        f"stable-pages site_warning_bytes must remain {SITE_WARNING_BYTES}",
+    )
+    if not manifest["enabled"]:
+        require(
+            manifest["status"] == "awaiting_first_release"
+            and manifest["preview_audit_release_id"] is None
+            and manifest["stable"] is None,
+            "disabled stable-pages manifest requires awaiting_first_release and null preview/stable fields",
+        )
+        return manifest
+
+    require(manifest["status"] == "ready", "enabled stable-pages manifest requires ready status")
+    require(
+        os.path.lexists(root / "manifests/stable-public-keys.json"),
+        "enabled stable-pages manifest requires manifests/stable-public-keys.json",
+    )
+    preview = channels["channels"]["preview"]
+    require(
+        preview["enabled"] is True and preview["status"] == "ready",
+        "enabled stable-pages manifest requires an enabled ready preview channel",
+    )
+    preview_audit_id = manifest["preview_audit_release_id"]
+    positive_integer(preview_audit_id, "stable-pages preview_audit_release_id must be a positive integer")
+    require(
+        preview_audit_id == preview["publication"]["audit_release_id"],
+        "stable-pages preview_audit_release_id must match channels.preview.publication.audit_release_id",
+    )
+    stable = exact_fields(manifest["stable"], STABLE_PAGES_RELEASE_FIELDS, "stable-pages stable release")
+    version = stable["version"]
+    require(
+        isinstance(version, str) and SEMVER_RELEASE.fullmatch(version) is not None,
+        "stable-pages stable.version must be strict release SemVer without prerelease suffix",
+    )
+    for field in ("source_sha", "seal_control_sha", "candidate_control_sha"):
+        require(
+            isinstance(stable[field], str) and LOWER_SHA.fullmatch(stable[field]) is not None,
+            f"stable-pages stable.{field} must be a lowercase 40-hex SHA",
+        )
+    for field in ("snapshot_sha256", "plan_sha256", "archive_sha256", "receipt_sha256"):
+        require(
+            isinstance(stable[field], str) and LOWER_SHA256.fullmatch(stable[field]) is not None,
+            f"stable-pages stable.{field} must be a lowercase 64-hex SHA-256",
+        )
+    for field in ("source_release_id", "audit_release_id", "archive_size", "receipt_size"):
+        positive_integer(stable[field], f"stable-pages stable.{field} must be a positive integer")
+    require(
+        stable["audit_release_id"] != preview_audit_id,
+        "stable-pages stable.audit_release_id must differ from preview_audit_release_id",
+    )
+    expected_archive = f"wukongim-stable-{version}-{stable['snapshot_sha256']}-candidate-site.tar"
+    expected_receipt = f"wukongim-stable-{version}-{stable['snapshot_sha256']}-candidate-receipt.json"
+    require(
+        stable["archive_name"] == expected_archive,
+        f"stable-pages stable.archive_name must be {expected_archive}",
+    )
+    require(
+        stable["receipt_name"] == expected_receipt,
+        f"stable-pages stable.receipt_name must be {expected_receipt}",
+    )
+    return manifest
+
+
 def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--root", type=Path, default=Path(__file__).resolve().parent.parent,
@@ -966,6 +1077,7 @@ def main() -> int:
         source_read = validate_source_read(root)
         validate_audit_access(root, source_read)
         validate_bootstrap_site(root, channels, signing)
+        validate_stable_pages(root, channels)
     except ContractError as error:
         print(f"publication control validation failed: {error}", file=sys.stderr)
         return 1
