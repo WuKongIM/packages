@@ -453,6 +453,14 @@ jobs:
           p_rec_obj = json.loads(p_rec.read_text(encoding="utf-8"))
           p_arc_f = facts(p_arc)
           p_rec_f = facts(p_rec)
+          control_files = (
+              "manifests/channels.json",
+              "manifests/preview-signing.json",
+              "manifests/signing-toolchain.json",
+              "manifests/bootstrap-packages.json",
+              "keys/apt-preview.asc",
+              "keys/rpm-preview.asc",
+          )
           p_desc = {
               "audit_release_id": preview_id,
               "control_sha": preview_sha,
@@ -461,9 +469,18 @@ jobs:
               "archive_size": p_arc_f["size"],
               "receipt": str(p_rec.relative_to(bundle)),
               "receipt_sha256": p_rec_f["sha256"],
-              "receipt_size": p_rec_f["size"],
               "snapshot_sha256": p_rec_obj["archive"]["snapshot_sha256"],
               "control_dir": "preview/control",
+              "control_files_sha256": {
+                  rel: facts(bundle / "preview/control" / rel)["sha256"]
+                  for rel in control_files
+              },
+              "source": {
+                  "repository": "WuKongIM/WuKongIM",
+                  "version": p_rec_obj["plan"]["target_version"],
+                  "release_id": p_rec_obj["source"]["release_id"],
+                  "source_sha": p_rec_obj["source"]["source_sha"],
+              },
           }
 
           s_res = bundle / "stable/resolution.json"
