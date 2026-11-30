@@ -175,7 +175,7 @@ jobs:
             --output-dir "$source_dir/assets" \
             --token-env WK_SOURCE_TOKEN >"$source_dir/resolution.json"
           jq -e --arg sha "$EXPECTED_SOURCE_SHA" --arg ver "$EXPECTED_VERSION" \
-            '.source_sha == $sha and .version == $ver and .channel == "stable" and .immutable == true' \
+            '.source_sha == $sha and .version == $ver and .prerelease == false and .release_revalidated == true' \
             "$source_dir/resolution.json" >/dev/null
           GH_TOKEN="$WK_SOURCE_TOKEN" ./scripts/verify-source-attestations.py \
             --channel stable \
