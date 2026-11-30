@@ -371,13 +371,27 @@ jobs:
               --apt-public-cert /control/keys/apt-preview.asc \
               --rpm-public-cert /control/keys/rpm-preview.asc
 
+          # Reconcile live-verified source evidence with sealed audit/source anchors:
+          # resolution.json, metadata.json, and all seven assets must be byte-identical,
+          # while gh attestation JSON formatting may vary across gh CLI versions.
+          cmp -s "$RUNNER_TEMP/stable-source/resolution.json" "$work/stable-root/audit/source/resolution.json"
+          cmp -s "$RUNNER_TEMP/stable-source/metadata.json" "$work/stable-root/audit/source/metadata.json"
+          diff -u \
+            <(jq -S '{repository, release_id, tag, source_sha, assets: [.assets[] | {name, sha256}]}' "$RUNNER_TEMP/stable-source/attestations/source-attestations.json") \
+            <(jq -S '{repository, release_id, tag, source_sha, assets: [.assets[] | {name, sha256}]}' "$work/stable-root/audit/source/attestations/source-attestations.json")
+          mkdir -p "$work/anchored-source"
+          cp -a "$RUNNER_TEMP/stable-source/assets" "$work/anchored-source/assets"
+          cp -a "$work/stable-root/audit/source/resolution.json" "$work/anchored-source/resolution.json"
+          cp -a "$work/stable-root/audit/source/metadata.json" "$work/anchored-source/metadata.json"
+          cp -a "$work/stable-root/audit/source/attestations" "$work/anchored-source/attestations"
+
           docker run --rm --platform linux/amd64 \
             --network none --read-only --cap-drop ALL \
             --security-opt no-new-privileges --pids-limit 256 \
             --tmpfs /tmp:rw,noexec,nosuid,size=256m \
-            --volume "$GITHUB_WORKSPACE:/exec:ro" \
+            --volume "$work/stable-control:/exec:ro" \
             --volume "$work/stable-control:/control:ro" \
-            --volume "$RUNNER_TEMP/stable-source:/source:ro" \
+            --volume "$work/anchored-source:/source:ro" \
             --volume "$work/stable-root:/snapshot:ro" \
             "$IMAGE@$DIGEST" \
             python3 /exec/scripts/verify-production-package-site.py \
@@ -415,7 +429,7 @@ jobs:
           cp "$work/stable-root/audit/rpm-signing.json" "$bundle/stable/rpm-signing.json"
           cp "$work/stable-resolution.json" "$bundle/stable/resolution.json"
           cp -a "$work/stable-control" "$bundle/stable/control"
-          cp -a "$RUNNER_TEMP/stable-source" "$bundle/stable/source"
+          cp -a "$work/anchored-source" "$bundle/stable/source"
           cp "$work/composition.json" "$bundle/composition.json"
 
           python3 - "$bundle" "$PREVIEW_AUDIT_ID" "$preview_control_sha" "$STABLE_AUDIT_ID" "$STABLE_SEAL_SHA" "$STABLE_ARCHIVE_NAME" "$STABLE_RECEIPT_NAME" <<'PY'
