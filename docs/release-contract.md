@@ -756,3 +756,32 @@ test source identity are unavailable to production mode. See
 [stable audit transport](stable-audit-transport.md) for the isolated A/B and
 installed-client network boundaries. A passing TEST ONLY run is preparation
 for, and does not replace, exact-version public APT/RPM release verification.
+
+## Composite GitHub Pages publication (preview + stable)
+
+Until object-storage + CDN hosting is provisioned, a reviewed stable release
+may be published alongside the active preview snapshot on GitHub Pages within
+the existing 750 MiB site limit (`manifests/stable-pages.json`, schema
+`wukongim.stable_pages_publication/v1`). Stable private signing subkeys remain
+on the operator's Mac and never enter GitHub-hosted CI:
+
+1. Build and locally sign the stable candidate with
+   `scripts/build-stable-local-candidate.py`, using local mode-0600 signing
+   subkey files inside the pinned offline signing toolchain container.
+2. Reserve an empty numeric stable draft via
+   `native-package-stable-audit-draft.yml`, bind the immutable tag
+   `native-package-stable-r<id>` with `scripts/bind-audit-release.py --channel stable`,
+   and seal the exact candidate archive and receipt into that immutable Release
+   with `scripts/seal-audit-release.py --channel stable`.
+3. Review and merge `manifests/stable-pages.json` (`enabled: true`,
+   `status: "ready"`) pinning the exact `preview_audit_release_id` and sealed
+   stable audit metadata.
+4. Dispatch `native-package-stable-pages-publish.yml` from that exact `main`
+   commit. It authenticates both immutable audit Releases, re-verifies source
+   provenance and offline APT/RPM cryptographic signatures, composes one
+   non-duplicated GitHub Pages site (`scripts/compose-composite-pages-site.py`)
+   where `/repo` installs Stable, `/repo-preview` installs Preview,
+   `/rpm/stable/el/9/x86_64/mirrorlist` points to the immutable stable snapshot
+   prefix, and total site size stays at or below 750 MiB, deploys to GitHub
+   Pages, and runs public four-distribution clean client + installed CLI +
+   `/repo` verification before succeeding.

@@ -1,0 +1,672 @@
+name: Safety Automation - Publish Composite Stable and Preview Pages Snapshot
+
+on:
+  workflow_dispatch:
+    inputs:
+      expected_main_sha:
+        description: Exact protected packages/main commit containing reviewed manifests/stable-pages.json
+        required: true
+        type: string
+      stable_audit_release_id:
+        description: Positive numeric stable audit Release id reviewed in manifests/stable-pages.json
+        required: true
+        type: string
+
+permissions: {}
+
+concurrency:
+  group: packages-pages
+  cancel-in-progress: false
+
+jobs:
+  policy:
+    name: Fence reviewed stable-pages control and verify immutable Release policy
+    if: >-
+      github.repository == 'WuKongIM/packages' &&
+      github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    environment: native-package-preview-audit-read
+    permissions:
+      contents: read
+    outputs:
+      preview_audit_release_id: ${{ steps.meta.outputs.preview_audit_release_id }}
+      stable_audit_release_id: ${{ steps.meta.outputs.stable_audit_release_id }}
+      stable_version: ${{ steps.meta.outputs.stable_version }}
+      stable_source_release_id: ${{ steps.meta.outputs.stable_source_release_id }}
+      stable_source_sha: ${{ steps.meta.outputs.stable_source_sha }}
+      stable_seal_control_sha: ${{ steps.meta.outputs.stable_seal_control_sha }}
+      stable_candidate_control_sha: ${{ steps.meta.outputs.stable_candidate_control_sha }}
+      stable_snapshot_sha256: ${{ steps.meta.outputs.stable_snapshot_sha256 }}
+      stable_plan_sha256: ${{ steps.meta.outputs.stable_plan_sha256 }}
+      stable_archive_name: ${{ steps.meta.outputs.stable_archive_name }}
+      stable_archive_sha256: ${{ steps.meta.outputs.stable_archive_sha256 }}
+      stable_archive_size: ${{ steps.meta.outputs.stable_archive_size }}
+      stable_receipt_name: ${{ steps.meta.outputs.stable_receipt_name }}
+      stable_receipt_sha256: ${{ steps.meta.outputs.stable_receipt_sha256 }}
+      stable_receipt_size: ${{ steps.meta.outputs.stable_receipt_size }}
+      toolchain_image: ${{ steps.meta.outputs.toolchain_image }}
+      toolchain_digest: ${{ steps.meta.outputs.toolchain_digest }}
+      toolchain_workflow_sha: ${{ steps.meta.outputs.toolchain_workflow_sha }}
+    steps:
+      - name: Check out exact protected control
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 1
+          persist-credentials: false
+
+      - name: Validate reviewed audit access before credentials
+        id: meta
+        shell: bash
+        env:
+          EXPECTED_MAIN_SHA: ${{ inputs.expected_main_sha }}
+          REQUESTED_STABLE_AUDIT_ID: ${{ inputs.stable_audit_release_id }}
+        run: |
+          set -euo pipefail
+          [[ "$EXPECTED_MAIN_SHA" =~ ^[0-9a-f]{40}$ ]]
+          test "$EXPECTED_MAIN_SHA" = "$GITHUB_SHA"
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          [[ "$REQUESTED_STABLE_AUDIT_ID" =~ ^[1-9][0-9]*$ ]]
+          ./scripts/validate-control.py
+          jq -e '.enabled == true' manifests/audit-access.json >/dev/null || {
+            echo 'audit App access is not provisioned' >&2
+            exit 78
+          }
+          jq -e --argjson id "$REQUESTED_STABLE_AUDIT_ID" \
+            '.enabled == true and .status == "ready" and .stable.audit_release_id == $id' \
+            manifests/stable-pages.json >/dev/null
+          {
+            echo "preview_audit_release_id=$(jq -er '.preview_audit_release_id' manifests/stable-pages.json)"
+            echo "stable_audit_release_id=$(jq -er '.stable.audit_release_id' manifests/stable-pages.json)"
+            echo "stable_version=$(jq -er '.stable.version' manifests/stable-pages.json)"
+            echo "stable_source_release_id=$(jq -er '.stable.source_release_id' manifests/stable-pages.json)"
+            echo "stable_source_sha=$(jq -er '.stable.source_sha' manifests/stable-pages.json)"
+            echo "stable_seal_control_sha=$(jq -er '.stable.seal_control_sha' manifests/stable-pages.json)"
+            echo "stable_candidate_control_sha=$(jq -er '.stable.candidate_control_sha' manifests/stable-pages.json)"
+            echo "stable_snapshot_sha256=$(jq -er '.stable.snapshot_sha256' manifests/stable-pages.json)"
+            echo "stable_plan_sha256=$(jq -er '.stable.plan_sha256' manifests/stable-pages.json)"
+            echo "stable_archive_name=$(jq -er '.stable.archive_name' manifests/stable-pages.json)"
+            echo "stable_archive_sha256=$(jq -er '.stable.archive_sha256' manifests/stable-pages.json)"
+            echo "stable_archive_size=$(jq -er '.stable.archive_size' manifests/stable-pages.json)"
+            echo "stable_receipt_name=$(jq -er '.stable.receipt_name' manifests/stable-pages.json)"
+            echo "stable_receipt_sha256=$(jq -er '.stable.receipt_sha256' manifests/stable-pages.json)"
+            echo "stable_receipt_size=$(jq -er '.stable.receipt_size' manifests/stable-pages.json)"
+            echo "toolchain_image=$(jq -er '.image' manifests/signing-toolchain.json)"
+            echo "toolchain_digest=$(jq -er '.digest' manifests/signing-toolchain.json)"
+            echo "toolchain_workflow_sha=$(jq -er '.workflow_sha' manifests/signing-toolchain.json)"
+          } >> "$GITHUB_OUTPUT"
+
+      - name: Mint read-scoped package audit reader token
+        id: audit-reader-token
+        uses: actions/create-github-app-token@bcd2ba49218906704ab6c1aa796996da409d3eb1 # v3.2.0
+        with:
+          client-id: ${{ secrets.WK_PACKAGE_AUDIT_READER_APP_CLIENT_ID }}
+          private-key: ${{ secrets.WK_PACKAGE_AUDIT_READER_APP_PRIVATE_KEY }}
+          owner: WuKongIM
+          repositories: packages
+          permission-administration: read
+
+      - name: Verify exact current main and immutable Release policy
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          IMMUTABLE_POLICY_TOKEN: ${{ steps.audit-reader-token.outputs.token }}
+        run: |
+          set -euo pipefail
+          test "$(gh api repos/WuKongIM/packages/git/ref/heads/main --jq .object.sha)" = "$GITHUB_SHA"
+          GH_TOKEN="$IMMUTABLE_POLICY_TOKEN" \
+            gh api repos/WuKongIM/packages/immutable-releases \
+            | jq -e '.enabled == true' >/dev/null
+
+      - name: Reject tracked-tree mutation
+        if: always()
+        run: git diff --exit-code HEAD --
+
+  source_release:
+    name: Resolve and verify immutable stable source Release
+    needs: policy
+    if: >-
+      github.repository == 'WuKongIM/packages' &&
+      github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    environment: native-package-source-read
+    permissions:
+      contents: read
+      packages: read
+    steps:
+      - name: Check out exact protected control
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 1
+          persist-credentials: false
+
+      - name: Mint read-scoped source Release token
+        id: source-token
+        uses: actions/create-github-app-token@bcd2ba49218906704ab6c1aa796996da409d3eb1 # v3.2.0
+        with:
+          client-id: ${{ secrets.WK_SOURCE_READ_APP_CLIENT_ID }}
+          private-key: ${{ secrets.WK_SOURCE_READ_APP_PRIVATE_KEY }}
+          owner: WuKongIM
+          repositories: WuKongIM
+          permission-contents: read
+          permission-attestations: read
+
+      - name: Verify immutable stable source Release, attestations, and native metadata
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          WK_SOURCE_TOKEN: ${{ steps.source-token.outputs.token }}
+          SOURCE_RELEASE_ID: ${{ needs.policy.outputs.stable_source_release_id }}
+          EXPECTED_SOURCE_SHA: ${{ needs.policy.outputs.stable_source_sha }}
+          EXPECTED_VERSION: ${{ needs.policy.outputs.stable_version }}
+          IMAGE: ${{ needs.policy.outputs.toolchain_image }}
+          DIGEST: ${{ needs.policy.outputs.toolchain_digest }}
+          WORKFLOW_SHA: ${{ needs.policy.outputs.toolchain_workflow_sha }}
+        run: |
+          set -euo pipefail
+          source_dir="$RUNNER_TEMP/stable-source"
+          mkdir -p "$source_dir"
+          ./scripts/resolve-source-release.py \
+            --channel stable \
+            --release-id "$SOURCE_RELEASE_ID" \
+            --output-dir "$source_dir/assets" \
+            --token-env WK_SOURCE_TOKEN >"$source_dir/resolution.json"
+          jq -e --arg sha "$EXPECTED_SOURCE_SHA" --arg ver "$EXPECTED_VERSION" \
+            '.source_sha == $sha and .version == $ver and .channel == "stable" and .immutable == true' \
+            "$source_dir/resolution.json" >/dev/null
+          ./scripts/verify-source-attestations.py \
+            --channel stable \
+            --resolution "$source_dir/resolution.json" \
+            --assets-dir "$source_dir/assets" \
+            --output-dir "$source_dir/attestations" \
+            --token-env WK_SOURCE_TOKEN >"$RUNNER_TEMP/attestation-verification.json"
+
+          printf '%s' "$GH_TOKEN" | docker login ghcr.io --username "$GITHUB_ACTOR" --password-stdin
+          docker pull --platform linux/amd64 "$IMAGE@$DIGEST"
+          gh attestation verify "oci://$IMAGE@$DIGEST" --repo WuKongIM/packages \
+            --signer-workflow WuKongIM/packages/.github/workflows/native-package-signing-toolchain.yml \
+            --source-ref refs/heads/main --source-digest "$WORKFLOW_SHA" \
+            --signer-digest "$WORKFLOW_SHA" --deny-self-hosted-runners >/dev/null
+          docker logout ghcr.io
+
+          docker run --rm --platform linux/amd64 \
+            --network none --read-only --cap-drop ALL \
+            --security-opt no-new-privileges --pids-limit 256 \
+            --tmpfs /tmp:rw,noexec,nosuid,size=256m \
+            --volume "$GITHUB_WORKSPACE:/control:ro" \
+            --volume "$source_dir:/source:ro" \
+            "$IMAGE@$DIGEST" \
+            python3 /control/scripts/verify-source-package-metadata.py \
+              --channel stable \
+              --resolution /source/resolution.json \
+              --assets-dir /source/assets >"$source_dir/metadata.json"
+
+      - name: Upload verified stable source evidence
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: native-package-stable-source-${{ needs.policy.outputs.stable_audit_release_id }}
+          path: ${{ runner.temp }}/stable-source
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 1
+
+  compose_pages:
+    name: Verify immutable preview and stable Releases and compose Pages artifact
+    needs:
+      - policy
+      - source_release
+    if: >-
+      github.repository == 'WuKongIM/packages' &&
+      github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    permissions:
+      attestations: read
+      contents: read
+      packages: read
+    outputs:
+      stable_status_sha256: ${{ steps.compose.outputs.stable_status_sha256 }}
+      status_sha256: ${{ steps.compose.outputs.status_sha256 }}
+      repo_sha256: ${{ steps.compose.outputs.repo_sha256 }}
+      repo_preview_sha256: ${{ steps.compose.outputs.repo_preview_sha256 }}
+      mirrorlist_sha256: ${{ steps.compose.outputs.mirrorlist_sha256 }}
+      stable_inrelease_sha256: ${{ steps.compose.outputs.stable_inrelease_sha256 }}
+      preview_inrelease_sha256: ${{ steps.compose.outputs.preview_inrelease_sha256 }}
+      preview_repomd_sha256: ${{ steps.compose.outputs.preview_repomd_sha256 }}
+      apt_stable_key_sha256: ${{ steps.compose.outputs.apt_stable_key_sha256 }}
+      rpm_stable_key_sha256: ${{ steps.compose.outputs.rpm_stable_key_sha256 }}
+      apt_preview_key_sha256: ${{ steps.compose.outputs.apt_preview_key_sha256 }}
+      rpm_preview_key_sha256: ${{ steps.compose.outputs.rpm_preview_key_sha256 }}
+    steps:
+      - name: Check out exact protected control with history for historical control archives
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Download verified stable source evidence
+        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        with:
+          name: native-package-stable-source-${{ needs.policy.outputs.stable_audit_release_id }}
+          path: ${{ runner.temp }}/stable-source
+
+      - name: Download, authenticate, verify, and compose composite Pages site
+        id: compose
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PREVIEW_AUDIT_ID: ${{ needs.policy.outputs.preview_audit_release_id }}
+          STABLE_AUDIT_ID: ${{ needs.policy.outputs.stable_audit_release_id }}
+          STABLE_VERSION: ${{ needs.policy.outputs.stable_version }}
+          STABLE_SEAL_SHA: ${{ needs.policy.outputs.stable_seal_control_sha }}
+          STABLE_CANDIDATE_SHA: ${{ needs.policy.outputs.stable_candidate_control_sha }}
+          STABLE_SNAPSHOT_SHA: ${{ needs.policy.outputs.stable_snapshot_sha256 }}
+          STABLE_PLAN_SHA: ${{ needs.policy.outputs.stable_plan_sha256 }}
+          STABLE_ARCHIVE_NAME: ${{ needs.policy.outputs.stable_archive_name }}
+          STABLE_ARCHIVE_SHA: ${{ needs.policy.outputs.stable_archive_sha256 }}
+          STABLE_ARCHIVE_SIZE: ${{ needs.policy.outputs.stable_archive_size }}
+          STABLE_RECEIPT_NAME: ${{ needs.policy.outputs.stable_receipt_name }}
+          STABLE_RECEIPT_SHA: ${{ needs.policy.outputs.stable_receipt_sha256 }}
+          STABLE_RECEIPT_SIZE: ${{ needs.policy.outputs.stable_receipt_size }}
+          IMAGE: ${{ needs.policy.outputs.toolchain_image }}
+          DIGEST: ${{ needs.policy.outputs.toolchain_digest }}
+          WORKFLOW_SHA: ${{ needs.policy.outputs.toolchain_workflow_sha }}
+        run: |
+          set -euo pipefail
+          test "$(git ls-remote origin refs/heads/main | cut -f1)" = "$GITHUB_SHA"
+
+          work="$RUNNER_TEMP/composite-work"
+          mkdir -p "$work/preview-assets" "$work/stable-assets" "$work/preview-control" "$work/stable-control"
+
+          # 1. Resolve exact immutable preview audit Release.
+          preview_tag="native-package-preview-r${PREVIEW_AUDIT_ID}"
+          preview_control_sha="$(gh api "repos/WuKongIM/packages/git/ref/tags/${preview_tag}" \
+            | jq -er '.object | select(.type == "commit") | .sha')"
+          [[ "$preview_control_sha" =~ ^[0-9a-f]{40}$ ]]
+          git merge-base --is-ancestor "$preview_control_sha" HEAD
+          git archive "$preview_control_sha" | tar -x -C "$work/preview-control"
+
+          ./scripts/resolve-audit-release.py \
+            --release-id "$PREVIEW_AUDIT_ID" \
+            --expected-control-sha "$preview_control_sha" \
+            --expected-tag-state exact \
+            --output-dir "$work/preview-assets" \
+            --token-env GH_TOKEN >"$work/preview-resolution.json"
+          jq -e '.classification == "immutable_complete" and .immutable == true' \
+            "$work/preview-resolution.json" >/dev/null
+          ./scripts/archive-package-snapshot.py extract \
+            --archive "$work/preview-assets/wukongim-preview-r${PREVIEW_AUDIT_ID}-site.tar" \
+            --output-dir "$work/preview-root" >/dev/null
+
+          # 2. Fetch and authenticate exact immutable stable audit Release by numeric ID.
+          stable_tag="native-package-stable-r${STABLE_AUDIT_ID}"
+          git merge-base --is-ancestor "$STABLE_SEAL_SHA" HEAD
+          git merge-base --is-ancestor "$STABLE_CANDIDATE_SHA" HEAD
+          git archive "$STABLE_CANDIDATE_SHA" | tar -x -C "$work/stable-control"
+
+          gh api "repos/WuKongIM/packages/git/ref/tags/${stable_tag}" \
+            | jq -e --arg sha "$STABLE_SEAL_SHA" --arg ref "refs/tags/${stable_tag}" \
+              '.ref == $ref and .object.type == "commit" and .object.sha == $sha' >/dev/null
+          stable_release_json="$(gh api "repos/WuKongIM/packages/releases/${STABLE_AUDIT_ID}")"
+          jq -e --argjson id "$STABLE_AUDIT_ID" --arg tag "$stable_tag" \
+            '.id == $id and .tag_name == $tag and .draft == false and .immutable == true and .prerelease == true and ((.assets // []) | length) == 2' \
+            <<<"$stable_release_json" >/dev/null
+
+          archive_asset_id="$(jq -er --arg name "$STABLE_ARCHIVE_NAME" --argjson size "$STABLE_ARCHIVE_SIZE" --arg digest "sha256:${STABLE_ARCHIVE_SHA}" \
+            '.assets[] | select(.name == $name and .size == $size and .digest == $digest) | .id' <<<"$stable_release_json")"
+          receipt_asset_id="$(jq -er --arg name "$STABLE_RECEIPT_NAME" --argjson size "$STABLE_RECEIPT_SIZE" --arg digest "sha256:${STABLE_RECEIPT_SHA}" \
+            '.assets[] | select(.name == $name and .size == $size and .digest == $digest) | .id' <<<"$stable_release_json")"
+          [[ "$archive_asset_id" =~ ^[1-9][0-9]*$ && "$receipt_asset_id" =~ ^[1-9][0-9]*$ ]]
+
+          gh api -H 'Accept: application/octet-stream' \
+            "repos/WuKongIM/packages/releases/assets/${archive_asset_id}" >"$work/stable-assets/${STABLE_ARCHIVE_NAME}"
+          gh api -H 'Accept: application/octet-stream' \
+            "repos/WuKongIM/packages/releases/assets/${receipt_asset_id}" >"$work/stable-assets/${STABLE_RECEIPT_NAME}"
+          printf '%s  %s\n' "$STABLE_ARCHIVE_SHA" "$work/stable-assets/${STABLE_ARCHIVE_NAME}" | sha256sum --check --strict
+          printf '%s  %s\n' "$STABLE_RECEIPT_SHA" "$work/stable-assets/${STABLE_RECEIPT_NAME}" | sha256sum --check --strict
+
+          ./scripts/archive-package-snapshot.py extract \
+            --archive "$work/stable-assets/${STABLE_ARCHIVE_NAME}" \
+            --output-dir "$work/stable-root" >/dev/null
+          printf '%s  %s\n' "$STABLE_SNAPSHOT_SHA" "$work/stable-root/audit/snapshot.json" | sha256sum --check --strict
+          printf '%s  %s\n' "$STABLE_PLAN_SHA" "$work/stable-root/audit/plan.json" | sha256sum --check --strict
+
+          # Run canonical resolve-audit-release.py --channel stable to emit v2 resolution receipt.
+          ./scripts/resolve-audit-release.py \
+            --channel stable \
+            --release-id "$STABLE_AUDIT_ID" \
+            --expected-control-sha "$STABLE_SEAL_SHA" \
+            --expected-tag-state exact \
+            --candidate-plan "$work/stable-root/audit/plan.json" \
+            --candidate-receipt "$work/stable-assets/${STABLE_RECEIPT_NAME}" \
+            --output-dir "$work/stable-resolved" \
+            --token-env GH_TOKEN >"$work/stable-resolution.json"
+          jq -e '.classification == "immutable_complete" and .immutable == true' \
+            "$work/stable-resolution.json" >/dev/null
+
+          # 3. Verify toolchain provenance and run offline cryptographic verification on BOTH snapshots.
+          printf '%s' "$GH_TOKEN" | docker login ghcr.io --username "$GITHUB_ACTOR" --password-stdin
+          docker pull --platform linux/amd64 "$IMAGE@$DIGEST"
+          gh attestation verify "oci://$IMAGE@$DIGEST" --repo WuKongIM/packages \
+            --signer-workflow WuKongIM/packages/.github/workflows/native-package-signing-toolchain.yml \
+            --source-ref refs/heads/main --source-digest "$WORKFLOW_SHA" \
+            --signer-digest "$WORKFLOW_SHA" --deny-self-hosted-runners >/dev/null
+          docker logout ghcr.io
+
+          docker run --rm --platform linux/amd64 \
+            --network none --read-only --cap-drop ALL \
+            --security-opt no-new-privileges --pids-limit 256 \
+            --tmpfs /tmp:rw,noexec,nosuid,size=256m \
+            --volume "$GITHUB_WORKSPACE:/exec:ro" \
+            --volume "$work/preview-control:/control:ro" \
+            --volume "$work/preview-root:/snapshot:ro" \
+            "$IMAGE@$DIGEST" \
+            python3 /exec/scripts/verify-production-package-site.py \
+              --site-root /snapshot/site --snapshot /snapshot/audit/snapshot.json \
+              --channels /control/manifests/channels.json \
+              --signing /control/manifests/preview-signing.json \
+              --apt-public-cert /control/keys/apt-preview.asc \
+              --rpm-public-cert /control/keys/rpm-preview.asc
+
+          docker run --rm --platform linux/amd64 \
+            --network none --read-only --cap-drop ALL \
+            --security-opt no-new-privileges --pids-limit 256 \
+            --tmpfs /tmp:rw,noexec,nosuid,size=256m \
+            --volume "$GITHUB_WORKSPACE:/exec:ro" \
+            --volume "$work/stable-control:/control:ro" \
+            --volume "$RUNNER_TEMP/stable-source:/source:ro" \
+            --volume "$work/stable-root:/snapshot:ro" \
+            "$IMAGE@$DIGEST" \
+            python3 /exec/scripts/verify-production-package-site.py \
+              --channel stable --offline-candidate \
+              --control-root /control --candidate-source-root /source \
+              --plan /snapshot/audit/plan.json \
+              --site-root /snapshot/site --snapshot /snapshot/audit/snapshot.json \
+              --channels /control/manifests/channels.json \
+              --signing /control/manifests/stable-public-keys.json \
+              --apt-public-cert /control/keys/apt-stable.asc \
+              --rpm-public-cert /control/keys/rpm-stable.asc
+
+          # 4. Compose combined preview + stable GitHub Pages site (hard 750 MiB limit enforced).
+          ./scripts/compose-composite-pages-site.py \
+            --preview-root "$work/preview-root" \
+            --stable-root "$work/stable-root" \
+            --stable-pages manifests/stable-pages.json \
+            --control-sha "$GITHUB_SHA" \
+            --apt-preview-cert keys/apt-preview.asc \
+            --rpm-preview-cert keys/rpm-preview.asc \
+            --apt-stable-cert keys/apt-stable.asc \
+            --rpm-stable-cert keys/rpm-stable.asc \
+            --output-dir "$RUNNER_TEMP/composite-site" >"$work/composition.json"
+
+          # 5. Prepare canonical transport-inputs bundle for post-deployment public client checks.
+          bundle="$RUNNER_TEMP/postverify-bundle"
+          mkdir -p "$bundle/preview" "$bundle/stable"
+          cp "$work/preview-assets/wukongim-preview-r${PREVIEW_AUDIT_ID}-site.tar" "$bundle/preview/"
+          cp "$work/preview-assets/wukongim-preview-r${PREVIEW_AUDIT_ID}-receipt.json" "$bundle/preview/"
+          cp -a "$work/preview-control" "$bundle/preview/control"
+          cp "$work/stable-assets/${STABLE_ARCHIVE_NAME}" "$bundle/stable/"
+          cp "$work/stable-assets/${STABLE_RECEIPT_NAME}" "$bundle/stable/"
+          cp "$work/stable-root/audit/plan.json" "$bundle/stable/plan.json"
+          cp "$work/stable-root/audit/apt-signing.json" "$bundle/stable/apt-signing.json"
+          cp "$work/stable-root/audit/rpm-signing.json" "$bundle/stable/rpm-signing.json"
+          cp "$work/stable-resolution.json" "$bundle/stable/resolution.json"
+          cp -a "$work/stable-control" "$bundle/stable/control"
+          cp -a "$RUNNER_TEMP/stable-source" "$bundle/stable/source"
+          cp "$work/composition.json" "$bundle/composition.json"
+
+          python3 - "$bundle" "$PREVIEW_AUDIT_ID" "$preview_control_sha" "$STABLE_AUDIT_ID" "$STABLE_SEAL_SHA" "$STABLE_ARCHIVE_NAME" "$STABLE_RECEIPT_NAME" <<'PY'
+          import hashlib, json, sys
+          from pathlib import Path
+
+          bundle = Path(sys.argv[1])
+          preview_id = int(sys.argv[2])
+          preview_sha = sys.argv[3]
+          stable_id = int(sys.argv[4])
+          seal_sha = sys.argv[5]
+          stable_archive_name = sys.argv[6]
+          stable_receipt_name = sys.argv[7]
+
+          def facts(p: Path):
+              raw = p.read_bytes()
+              return {"size": len(raw), "sha256": hashlib.sha256(raw).hexdigest()}
+
+          p_arc = bundle / "preview" / f"wukongim-preview-r{preview_id}-site.tar"
+          p_rec = bundle / "preview" / f"wukongim-preview-r{preview_id}-receipt.json"
+          p_rec_obj = json.loads(p_rec.read_text(encoding="utf-8"))
+          p_arc_f = facts(p_arc)
+          p_rec_f = facts(p_rec)
+          p_desc = {
+              "audit_release_id": preview_id,
+              "control_sha": preview_sha,
+              "archive": str(p_arc.relative_to(bundle)),
+              "archive_sha256": p_arc_f["sha256"],
+              "archive_size": p_arc_f["size"],
+              "receipt": str(p_rec.relative_to(bundle)),
+              "receipt_sha256": p_rec_f["sha256"],
+              "receipt_size": p_rec_f["size"],
+              "snapshot_sha256": p_rec_obj["archive"]["snapshot_sha256"],
+              "control_dir": "preview/control",
+          }
+
+          s_res = bundle / "stable/resolution.json"
+          s_res_obj = json.loads(s_res.read_text(encoding="utf-8"))
+          s_desc = {
+              "channel": "stable",
+              "audit_release_id": stable_id,
+              "seal_control_sha": seal_sha,
+              "candidate": s_res_obj["candidate"],
+              "resolution": "stable/resolution.json",
+              "resolution_sha256": facts(s_res)["sha256"],
+              "archive": f"stable/{stable_archive_name}",
+              "receipt": f"stable/{stable_receipt_name}",
+              "plan": "stable/plan.json",
+              "control_dir": "stable/control",
+              "source_dir": "stable/source",
+              "apt_receipt": "stable/apt-signing.json",
+              "rpm_receipt": "stable/rpm-signing.json",
+          }
+
+          inputs = {
+              "schema": "wukongim.object_storage_plan_inputs/v2",
+              "channel": "composite",
+              "test_only": False,
+              "current": {
+                  "preview": {"channel": "preview", "snapshot": p_desc},
+                  "stable": s_desc,
+              },
+              "retain": [],
+          }
+          (bundle / "transport-inputs.json").write_bytes(
+              json.dumps(inputs, sort_keys=True, separators=(",", ":")).encode("utf-8") + b"\n"
+          )
+          PY
+
+          site="$RUNNER_TEMP/composite-site"
+          {
+            echo "stable_status_sha256=$(sha256sum "$site/stable-status.json" | cut -d' ' -f1)"
+            echo "status_sha256=$(sha256sum "$site/status.json" | cut -d' ' -f1)"
+            echo "repo_sha256=$(sha256sum "$site/repo" | cut -d' ' -f1)"
+            echo "repo_preview_sha256=$(sha256sum "$site/repo-preview" | cut -d' ' -f1)"
+            echo "mirrorlist_sha256=$(sha256sum "$site/rpm/stable/el/9/x86_64/mirrorlist" | cut -d' ' -f1)"
+            echo "stable_inrelease_sha256=$(sha256sum "$site/apt/dists/stable/InRelease" | cut -d' ' -f1)"
+            echo "preview_inrelease_sha256=$(sha256sum "$site/apt/dists/preview/InRelease" | cut -d' ' -f1)"
+            echo "preview_repomd_sha256=$(sha256sum "$site/rpm/preview/el/9/x86_64/repodata/repomd.xml" | cut -d' ' -f1)"
+            echo "apt_stable_key_sha256=$(sha256sum "$site/keys/apt-stable.asc" | cut -d' ' -f1)"
+            echo "rpm_stable_key_sha256=$(sha256sum "$site/keys/rpm-stable.asc" | cut -d' ' -f1)"
+            echo "apt_preview_key_sha256=$(sha256sum "$site/keys/apt-preview.asc" | cut -d' ' -f1)"
+            echo "rpm_preview_key_sha256=$(sha256sum "$site/keys/rpm-preview.asc" | cut -d' ' -f1)"
+          } >> "$GITHUB_OUTPUT"
+
+      - name: Configure Pages
+        uses: actions/configure-pages@983d7736d9b0ae728b81ab479565c72886d7745b # v5
+
+      - name: Upload exact composite Pages artifact
+        uses: actions/upload-pages-artifact@7b1f4a764d45c48632c6b24a0339c27f5614fb0b # v4
+        with:
+          path: ${{ runner.temp }}/composite-site
+
+      - name: Upload postverify bundle
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: native-package-composite-postverify-${{ needs.policy.outputs.stable_audit_release_id }}
+          path: ${{ runner.temp }}/postverify-bundle
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 1
+
+      - name: Reject tracked-tree mutation
+        if: always()
+        run: git diff --exit-code HEAD --
+
+  deploy:
+    name: Deploy composite preview and stable Pages snapshot
+    needs:
+      - policy
+      - compose_pages
+    if: >-
+      github.repository == 'WuKongIM/packages' &&
+      github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      id-token: write
+      pages: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - name: Re-fence main after Environment approval
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          test "$(gh api repos/WuKongIM/packages/git/ref/heads/main --jq .object.sha)" = "$GITHUB_SHA"
+
+      - name: Deploy Pages artifact
+        id: deployment
+        uses: actions/deploy-pages@d6db90164ac5ed86f2b6aed7e0febac5b3c0c03e # v4
+
+      - name: Re-fence main after Pages deployment
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          test "$(gh api repos/WuKongIM/packages/git/ref/heads/main --jq .object.sha)" = "$GITHUB_SHA"
+
+  postverify:
+    name: Verify public stable and preview endpoints and four-distro installed CLI acceptance
+    needs:
+      - policy
+      - compose_pages
+      - deploy
+    if: >-
+      github.repository == 'WuKongIM/packages' &&
+      github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    permissions:
+      contents: read
+    steps:
+      - name: Check out exact protected control
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 1
+          persist-credentials: false
+
+      - name: Download postverify bundle
+        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        with:
+          name: native-package-composite-postverify-${{ needs.policy.outputs.stable_audit_release_id }}
+          path: ${{ runner.temp }}/postverify-bundle
+
+      - name: Install native verifier tools required for stable client acceptance
+        shell: bash
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends gpg gpgv rpm dpkg zstd
+
+      - name: Wait for public GitHub Pages deployment and verify exact endpoint bytes
+        shell: bash
+        env:
+          EXPECTED_STABLE_STATUS_SHA: ${{ needs.compose_pages.outputs.stable_status_sha256 }}
+          EXPECTED_STATUS_SHA: ${{ needs.compose_pages.outputs.status_sha256 }}
+          EXPECTED_REPO_SHA: ${{ needs.compose_pages.outputs.repo_sha256 }}
+          EXPECTED_REPO_PREVIEW_SHA: ${{ needs.compose_pages.outputs.repo_preview_sha256 }}
+          EXPECTED_MIRRORLIST_SHA: ${{ needs.compose_pages.outputs.mirrorlist_sha256 }}
+          EXPECTED_STABLE_INRELEASE_SHA: ${{ needs.compose_pages.outputs.stable_inrelease_sha256 }}
+          EXPECTED_PREVIEW_INRELEASE_SHA: ${{ needs.compose_pages.outputs.preview_inrelease_sha256 }}
+          EXPECTED_PREVIEW_REPOMD_SHA: ${{ needs.compose_pages.outputs.preview_repomd_sha256 }}
+          EXPECTED_APT_STABLE_KEY_SHA: ${{ needs.compose_pages.outputs.apt_stable_key_sha256 }}
+          EXPECTED_RPM_STABLE_KEY_SHA: ${{ needs.compose_pages.outputs.rpm_stable_key_sha256 }}
+          EXPECTED_APT_PREVIEW_KEY_SHA: ${{ needs.compose_pages.outputs.apt_preview_key_sha256 }}
+          EXPECTED_RPM_PREVIEW_KEY_SHA: ${{ needs.compose_pages.outputs.rpm_preview_key_sha256 }}
+        run: |
+          set -euo pipefail
+          fetch_sha() {
+            local url="$1"
+            curl --proto '=https' --tlsv1.2 --fail --silent --show-error \
+              --max-time 30 --max-filesize 16777216 "$url" | sha256sum | cut -d' ' -f1
+          }
+          ready=false
+          for attempt in $(seq 1 60); do
+            actual="$(fetch_sha "https://packages.githubim.com/stable-status.json" 2>/dev/null || true)"
+            if [[ "$actual" == "$EXPECTED_STABLE_STATUS_SHA" ]]; then
+              ready=true
+              break
+            fi
+            printf 'Waiting for public stable-status.json propagation (attempt %s/60, observed=%s)\n' "$attempt" "${actual:-missing}"
+            sleep 10
+          done
+          [[ "$ready" == true ]]
+
+          test "$(fetch_sha https://packages.githubim.com/status.json)" = "$EXPECTED_STATUS_SHA"
+          test "$(fetch_sha https://packages.githubim.com/repo)" = "$EXPECTED_REPO_SHA"
+          test "$(fetch_sha https://packages.githubim.com/repo-preview)" = "$EXPECTED_REPO_PREVIEW_SHA"
+          test "$(fetch_sha https://packages.githubim.com/rpm/stable/el/9/x86_64/mirrorlist)" = "$EXPECTED_MIRRORLIST_SHA"
+          test "$(fetch_sha https://packages.githubim.com/apt/dists/stable/InRelease)" = "$EXPECTED_STABLE_INRELEASE_SHA"
+          test "$(fetch_sha https://packages.githubim.com/apt/dists/preview/InRelease)" = "$EXPECTED_PREVIEW_INRELEASE_SHA"
+          test "$(fetch_sha https://packages.githubim.com/rpm/preview/el/9/x86_64/repodata/repomd.xml)" = "$EXPECTED_PREVIEW_REPOMD_SHA"
+          test "$(fetch_sha https://packages.githubim.com/keys/apt-stable.asc)" = "$EXPECTED_APT_STABLE_KEY_SHA"
+          test "$(fetch_sha https://packages.githubim.com/keys/rpm-stable.asc)" = "$EXPECTED_RPM_STABLE_KEY_SHA"
+          test "$(fetch_sha https://packages.githubim.com/keys/apt-preview.asc)" = "$EXPECTED_APT_PREVIEW_KEY_SHA"
+          test "$(fetch_sha https://packages.githubim.com/keys/rpm-preview.asc)" = "$EXPECTED_RPM_PREVIEW_KEY_SHA"
+
+      - name: Run four-distribution clean APT/DNF client and installed CLI acceptance for stable
+        shell: bash
+        env:
+          STABLE_VERSION: ${{ needs.policy.outputs.stable_version }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          python3 scripts/validate-production-package-clients.py \
+            --channel stable \
+            --base-url https://packages.githubim.com \
+            --transport-inputs "$RUNNER_TEMP/postverify-bundle/transport-inputs.json" \
+            --expected-version "$STABLE_VERSION" \
+            --verify-installed-cli \
+            --verify-stable-entrypoint \
+            --apt-public-cert keys/apt-stable.asc \
+            --rpm-public-cert keys/rpm-stable.asc \
+            >"$RUNNER_TEMP/stable-client-validation.json"
+          jq -e '.installed_cli_verified == true and .expected_version_verified == true and .repository_entrypoint_executed == true' \
+            "$RUNNER_TEMP/stable-client-validation.json" >/dev/null
+          test "$(gh api repos/WuKongIM/packages/git/ref/heads/main --jq .object.sha)" = "$GITHUB_SHA"
+
+      - name: Retain public stable client verification receipt
+        if: always()
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: native-package-stable-public-verification-${{ needs.policy.outputs.stable_audit_release_id }}
+          path: ${{ runner.temp }}/stable-client-validation.json
+          if-no-files-found: ignore
+          retention-days: 90

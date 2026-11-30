@@ -1,0 +1,118 @@
+name: Safety Automation - Prepare Stable Native Package Audit Draft
+
+on:
+  workflow_dispatch:
+    inputs:
+      expected_main_sha:
+        description: Exact protected packages/main commit to bind to the stable draft
+        required: true
+        type: string
+      target_version:
+        description: Strict stable SemVer target without a v prefix (for example 3.0.0)
+        required: true
+        type: string
+
+permissions: {}
+
+concurrency:
+  group: packages-pages
+  cancel-in-progress: false
+
+jobs:
+  prepare:
+    name: Create one empty ID-bound stable audit draft
+    if: >-
+      github.repository == 'WuKongIM/packages' &&
+      github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    environment: native-package-preview-audit
+    permissions:
+      contents: read
+    steps:
+      - name: Check out exact protected control
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 1
+          persist-credentials: false
+
+      - name: Validate reviewed audit access before credentials
+        shell: bash
+        run: |
+          set -euo pipefail
+          ./scripts/validate-control.py
+          jq -e '.enabled == true' manifests/audit-access.json >/dev/null || {
+            echo 'audit App access is not provisioned' >&2
+            exit 78
+          }
+          test -f manifests/stable-public-keys.json
+
+      - name: Mint write-scoped package publisher token
+        id: publisher-token
+        uses: actions/create-github-app-token@bcd2ba49218906704ab6c1aa796996da409d3eb1 # v3.2.0
+        with:
+          client-id: ${{ secrets.WK_PACKAGE_PUBLISHER_APP_CLIENT_ID }}
+          private-key: ${{ secrets.WK_PACKAGE_PUBLISHER_APP_PRIVATE_KEY }}
+          owner: WuKongIM
+          repositories: packages
+          permission-administration: read
+          permission-contents: write
+
+      - name: Verify exact current main, immutable Release policy, and stable target
+        shell: bash
+        env:
+          GH_TOKEN: ${{ steps.publisher-token.outputs.token }}
+          EXPECTED_MAIN_SHA: ${{ inputs.expected_main_sha }}
+          TARGET_VERSION: ${{ inputs.target_version }}
+        run: |
+          set -euo pipefail
+          [[ "$EXPECTED_MAIN_SHA" =~ ^[0-9a-f]{40}$ ]]
+          test "$EXPECTED_MAIN_SHA" = "$GITHUB_SHA"
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          test "$(gh api repos/WuKongIM/packages/git/ref/heads/main --jq .object.sha)" = "$GITHUB_SHA"
+          gh api repos/WuKongIM/packages/immutable-releases \
+            | jq -e '.enabled == true' >/dev/null
+          [[ "$TARGET_VERSION" =~ ^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]]
+
+      - name: Reserve one canonical empty stable draft Release
+        id: draft
+        shell: bash
+        env:
+          GH_TOKEN: ${{ steps.publisher-token.outputs.token }}
+          TARGET_VERSION: ${{ inputs.target_version }}
+        run: |
+          set -euo pipefail
+          placeholder="native-package-stable-draft-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
+          payload="$(jq -nc \
+            --arg tag "$placeholder" \
+            --arg sha "$GITHUB_SHA" \
+            --arg name "WuKongIM stable package snapshot pending ${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}" \
+            --arg body "Pending immutable stable native package audit draft for target ${TARGET_VERSION} at control ${GITHUB_SHA}." \
+            '{tag_name:$tag, target_commitish:$sha, name:$name, body:$body, draft:true, prerelease:true, make_latest:"false"}')"
+          created="$(gh api --method POST repos/WuKongIM/packages/releases --input - <<<"$payload")"
+          release_id="$(jq -er '.id' <<<"$created")"
+          [[ "$release_id" =~ ^[1-9][0-9]*$ ]]
+          canonical_tag="native-package-stable-r${release_id}"
+          canonical_name="WuKongIM stable package snapshot r${release_id}"
+          patch="$(jq -nc \
+            --arg tag "$canonical_tag" \
+            --arg sha "$GITHUB_SHA" \
+            --arg name "$canonical_name" \
+            '{tag_name:$tag, target_commitish:$sha, name:$name, draft:true, prerelease:true, make_latest:"false"}')"
+          updated="$(gh api --method PATCH "repos/WuKongIM/packages/releases/${release_id}" --input - <<<"$patch")"
+          jq -e \
+            --argjson id "$release_id" \
+            --arg tag "$canonical_tag" \
+            --arg name "$canonical_name" \
+            --arg sha "$GITHUB_SHA" \
+            '.id == $id and .tag_name == $tag and .name == $name and .target_commitish == $sha and .draft == true and .prerelease == true and ((.assets // []) | length) == 0' \
+            <<<"$updated" >/dev/null
+          echo "release_id=$release_id" >> "$GITHUB_OUTPUT"
+          echo "tag_name=$canonical_tag" >> "$GITHUB_OUTPUT"
+          printf 'Reserved empty stable audit draft release_id=%s tag=%s control_sha=%s target=%s\n' \
+            "$release_id" "$canonical_tag" "$GITHUB_SHA" "$TARGET_VERSION"
+
+      - name: Reject tracked-tree mutation
+        if: always()
+        run: git diff --exit-code HEAD --

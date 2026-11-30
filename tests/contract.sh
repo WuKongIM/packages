@@ -771,6 +771,7 @@ all_jobs = {
 reader_expected = {
     ("native-package-publish.yml", "policy"),
     ("native-package-publish.yml", "immutable_passthrough"),
+    ("native-package-stable-pages-publish.yml", "policy"),
 }
 reader_jobs = {
     identity
@@ -789,6 +790,7 @@ writer_expected = {
     ("native-package-audit-bind.yml", "bind"),
     ("native-package-publish.yml", "audit_release"),
     ("native-package-publish.yml", "seal_draft"),
+    ("native-package-stable-audit-draft.yml", "prepare"),
 }
 writer_jobs = {
     identity
@@ -911,25 +913,25 @@ for identity in credential_jobs:
 if sum(
     has_environment(body, "native-package-preview-audit-read")
     for body in all_jobs.values()
-) != 2:
-    raise SystemExit("Audit Reader Environment must appear in exactly two workflow jobs")
+) != len(reader_expected):
+    raise SystemExit("Audit Reader Environment must appear in exactly the reviewed read jobs")
 if sum(
     has_environment(body, "native-package-preview-audit")
     for body in all_jobs.values()
-) != 4:
-    raise SystemExit("Publisher Environment must appear in exactly four workflow jobs")
+) != len(writer_expected):
+    raise SystemExit("Publisher Environment must appear in exactly the reviewed write jobs")
 for secret in (
     "WK_PACKAGE_AUDIT_READER_APP_CLIENT_ID",
     "WK_PACKAGE_AUDIT_READER_APP_PRIVATE_KEY",
 ):
-    if sum(body.count(secret) for body in all_jobs.values()) != 2:
-        raise SystemExit(f"{secret} must appear in exactly two workflow jobs")
+    if sum(body.count(secret) for body in all_jobs.values()) != len(reader_expected):
+        raise SystemExit(f"{secret} must appear in exactly the reviewed read jobs")
 for secret in (
     "WK_PACKAGE_PUBLISHER_APP_CLIENT_ID",
     "WK_PACKAGE_PUBLISHER_APP_PRIVATE_KEY",
 ):
-    if sum(body.count(secret) for body in all_jobs.values()) != 4:
-        raise SystemExit(f"{secret} must appear in exactly four workflow jobs")
+    if sum(body.count(secret) for body in all_jobs.values()) != len(writer_expected):
+        raise SystemExit(f"{secret} must appear in exactly the reviewed write jobs")
 
 signing_expected = {
     "apt": {
@@ -1117,5 +1119,32 @@ if (( $(grep -cF 'git ls-remote https://github.com/WuKongIM/packages.git refs/he
 fi
 grep -Eq '^FROM ubuntu:24\.04@sha256:[0-9a-f]{64}$' "$TOOLCHAIN_DOCKERFILE"
 grep -Fq 'USER 65532:65532' "$TOOLCHAIN_DOCKERFILE"
+
+STABLE_PAGES_MANIFEST="$ROOT_DIR/manifests/stable-pages.json"
+STABLE_DRAFT_WORKFLOW="$ROOT_DIR/.github/workflows/native-package-stable-audit-draft.yml"
+STABLE_PAGES_WORKFLOW="$ROOT_DIR/.github/workflows/native-package-stable-pages-publish.yml"
+COMPOSITE_PAGES_COMPOSER="$ROOT_DIR/scripts/compose-composite-pages-site.py"
+LOCAL_STABLE_BUILDER="$ROOT_DIR/scripts/build-stable-local-candidate.py"
+
+[[ -x "$COMPOSITE_PAGES_COMPOSER" ]]
+[[ -x "$LOCAL_STABLE_BUILDER" ]]
+jq -e '
+  .schema == "wukongim.stable_pages_publication/v1" and
+  (.enabled | type) == "boolean" and
+  .site_limit_bytes == 786432000 and
+  .site_warning_bytes == 629145600
+' "$STABLE_PAGES_MANIFEST" >/dev/null
+grep -Fq 'group: packages-pages' "$STABLE_DRAFT_WORKFLOW"
+grep -Fq 'cancel-in-progress: false' "$STABLE_DRAFT_WORKFLOW"
+grep -Fq 'native-package-stable-r${release_id}' "$STABLE_DRAFT_WORKFLOW"
+grep -Fq 'group: packages-pages' "$STABLE_PAGES_WORKFLOW"
+grep -Fq 'cancel-in-progress: false' "$STABLE_PAGES_WORKFLOW"
+grep -Fq 'compose-composite-pages-site.py' "$STABLE_PAGES_WORKFLOW"
+grep -Fq 'verify-production-package-site.py' "$STABLE_PAGES_WORKFLOW"
+grep -Fq 'validate-production-package-clients.py' "$STABLE_PAGES_WORKFLOW"
+grep -Fq -- '--verify-installed-cli' "$STABLE_PAGES_WORKFLOW"
+grep -Fq -- '--verify-stable-entrypoint' "$STABLE_PAGES_WORKFLOW"
+grep -Fq 'name: github-pages' "$STABLE_PAGES_WORKFLOW"
+grep -Fq 'manifests/stable-pages.json' "$PUBLISH_WORKFLOW"
 
 echo 'package repository contracts passed'

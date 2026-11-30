@@ -611,29 +611,43 @@ def _repository_entrypoint_facts(
     manifest: dict[str, Any],
     rpm_certificate: bytes,
     label: str,
+    *,
+    channel: str = "preview",
+    entrypoint_path: str | None = None,
+    published_composite: bool = False,
 ) -> dict[str, Any]:
     _require(isinstance(data, bytes)
              and 0 < len(data) <= MAX_REPOSITORY_ENTRYPOINT_BYTES,
              f"{label} has an invalid size")
+    resolved_path = entrypoint_path or COMPOSER.REPOSITORY_ENTRYPOINT_PATH
     try:
-        expected = COMPOSER.repository_entrypoint_bytes(
-            manifest, _sha256(rpm_certificate)
-        )
-    except COMPOSER.CompositionError as error:
+        if published_composite or resolved_path != COMPOSER.REPOSITORY_ENTRYPOINT_PATH:
+            composite = COMPOSER.local_module("compose-composite-pages-site.py")
+            expected = composite.render_published_repository_entrypoint(
+                manifest, _sha256(rpm_certificate), channel=channel
+            )
+        else:
+            expected = COMPOSER.repository_entrypoint_bytes(
+                manifest, _sha256(rpm_certificate), channel=channel
+            )
+    except Exception as error:
         raise ClientValidationError(str(error)) from error
     _require(data == expected,
              f"{label} differs from reviewed bootstrap identities")
     return {
-        "path": COMPOSER.REPOSITORY_ENTRYPOINT_PATH,
+        "path": resolved_path,
         "sha256": _sha256(data),
         "size": len(data),
     }
 
 
-def _repository_entrypoint_curl_shim(manifest: dict[str, Any]) -> bytes:
+def _repository_entrypoint_curl_shim(
+    manifest: dict[str, Any], *, channel: str = "preview"
+) -> bytes:
     """Return a network-free curl shim exposing only already-verified inputs."""
     apt = manifest["packages"]["apt"]
     rpm = manifest["packages"]["rpm"]
+    rpm_key_name = f"rpm-{channel}.asc"
     return f"""#!/bin/sh
 set -eu
 output=
@@ -658,8 +672,8 @@ case "$url" in
   {COMPOSER.REPOSITORY_ORIGIN}/{rpm['download_path']})
     source_path=/bootstrap/{rpm['filename']}
     ;;
-  {COMPOSER.REPOSITORY_ORIGIN}/keys/rpm-preview.asc)
-    source_path=/keys/rpm-preview.asc
+  {COMPOSER.REPOSITORY_ORIGIN}/keys/{rpm_key_name})
+    source_path=/keys/{rpm_key_name}
     ;;
   *)
     printf '%s\n' "unexpected repository setup URL: $url" >&2
@@ -741,6 +755,8 @@ def _validate_remote_bootstrap(
     identity: tuple[Any, Any],
     rpm_certificate: bytes,
     fetcher: Callable[[str, int], bytes],
+    *,
+    entrypoint_path: str = COMPOSER.REPOSITORY_ENTRYPOINT_PATH,
 ) -> dict[str, Any] | None:
     manifest_url = f"{base_url}/bootstrap/manifest.json"
     try:
@@ -774,7 +790,7 @@ def _validate_remote_bootstrap(
         payloads[family] = direct
     try:
         entrypoint_data = fetcher(
-            f"{base_url}/{COMPOSER.REPOSITORY_ENTRYPOINT_PATH}",
+            f"{base_url}/{entrypoint_path}",
             MAX_REPOSITORY_ENTRYPOINT_BYTES,
         )
     except (ClientValidationError, KeyError, OSError, urllib.error.HTTPError) as error:
@@ -789,6 +805,7 @@ def _validate_remote_bootstrap(
             manifest,
             rpm_certificate,
             "remote repository setup entrypoint",
+            entrypoint_path=entrypoint_path,
         )
     return {
         "manifest": manifest,
@@ -1290,9 +1307,12 @@ def _repository_entrypoint_command(
     curl_shim: Path,
     bootstrap_package: Path,
     rpm_certificate: Path,
+    *,
+    channel: str = "preview",
 ) -> list[str]:
     """Build one isolated, network-free execution of the public /repo path."""
     _require(family in {"apt", "rpm"}, "repository entrypoint family is invalid")
+    _require(channel in {"preview", "stable"}, "repository entrypoint channel is invalid")
     command = [
         "docker", "run", "--rm", "--platform", "linux/amd64",
         "--network", "none", "--cap-drop", "ALL",
@@ -1311,12 +1331,20 @@ def _repository_entrypoint_command(
     if family == "apt":
         command.extend(("--env", "DEBIAN_FRONTEND=noninteractive"))
         script = REPOSITORY_ENTRYPOINT_APT_SCRIPT
+        if channel == "stable":
+            script = script.replace("wukongim-archive-keyring", "wukongim-archive-keyring-stable").replace(
+                "wukongim-preview.sources", "wukongim-stable.sources"
+            )
     else:
         command.extend((
             "--volume",
-            f"{rpm_certificate.resolve(strict=True)}:/keys/rpm-preview.asc:ro",
+            f"{rpm_certificate.resolve(strict=True)}:/keys/rpm-{channel}.asc:ro",
         ))
         script = REPOSITORY_ENTRYPOINT_RPM_SCRIPT
+        if channel == "stable":
+            script = script.replace("wukongim-release", "wukongim-release-stable").replace(
+                "preview", "stable"
+            )
     command.extend((image, "sh", "-c", script))
     return command
 
@@ -1479,7 +1507,8 @@ def stable_client_command(image, downloads, certificate, family, bootstrap):
 
 def _validate_stable_clients(*, site_root, snapshot_path, base_url, transport_inputs,
                              apt_public_cert, rpm_public_cert, expected_version,
-                             verify_installed_cli, test_only, test_product_sha, runner, fetcher):
+                             verify_installed_cli, verify_stable_entrypoint, test_only,
+                             test_product_sha, runner, fetcher):
     """Authenticate explicit stable inputs, then exercise the four actual package clients."""
     _require(transport_inputs is not None, "stable requires transport inputs")
     _require(site_root is None and snapshot_path is None,
@@ -1559,6 +1588,50 @@ def _validate_stable_clients(*, site_root, snapshot_path, base_url, transport_in
                      "stable public InRelease differs from exact target")
             _require(fetcher(origin + mirror_path, MAX_CONTROL_BYTES) == mirror,
                      "stable public mirrorlist differs from exact target")
+            stable_entrypoint_executed = False
+            stable_entrypoint_execution: dict[str, dict[str, Any]] = {}
+            if verify_stable_entrypoint:
+                rpm_cert_bytes = _read_regular(rpm_public_cert, "rpm public certificate", MAX_CERTIFICATE_BYTES)
+                repo_bytes = fetcher(origin + "/repo", MAX_REPOSITORY_ENTRYPOINT_BYTES)
+                _repository_entrypoint_facts(
+                    repo_bytes,
+                    bootstrap,
+                    rpm_cert_bytes,
+                    "remote stable /repo entrypoint",
+                    channel="stable",
+                    published_composite=True,
+                )
+                repo_path = root / "stable-repo"
+                repo_path.write_bytes(repo_bytes)
+                repo_path.chmod(0o444)
+                curl_shim = root / "stable-curl"
+                curl_shim.write_bytes(_repository_entrypoint_curl_shim(bootstrap, channel="stable"))
+                curl_shim.chmod(0o555)
+                for family, (distribution, image) in (
+                    ("apt", APT_CLIENTS[0]),
+                    ("rpm", RPM_CLIENTS[0]),
+                ):
+                    smoke_output = root / f"stable-entrypoint-{family}"
+                    smoke_output.mkdir(mode=0o700)
+                    smoke_output.chmod(0o777)
+                    runner(_repository_entrypoint_command(
+                        image,
+                        smoke_output,
+                        family,
+                        repo_path,
+                        curl_shim,
+                        extracted / "site" / bootstrap["packages"][family]["repository_path"],
+                        rpm_public_cert,
+                        channel="stable",
+                    ))
+                    stable_entrypoint_execution[family] = {
+                        "distribution": distribution,
+                        "image": image,
+                        "executions": 2,
+                        "idempotent": True,
+                        "product_absent": True,
+                    }
+                stable_entrypoint_executed = True
             results = {"apt": [], "rpm": []}
             for family, clients in (("apt", APT_CLIENTS), ("rpm", RPM_CLIENTS)):
                 package = bootstrap["packages"][family]
@@ -1599,7 +1672,8 @@ def _validate_stable_clients(*, site_root, snapshot_path, base_url, transport_in
                 "base_url": origin, "expected_version": expected_version, "expected_source_sha": source_sha,
                 "expected_version_verified": True, "installed_cli_verified": verify_installed_cli,
                 "bootstrap_verified": True, "bootstrap_version": bootstrap["version"],
-                "repository_entrypoint_executed": False, "audit_release_id": identity["audit_release_id"],
+                "repository_entrypoint_executed": stable_entrypoint_executed,
+                "audit_release_id": identity["audit_release_id"],
                 "snapshot_sha256": candidate["snapshot_sha256"], "transport_inputs_sha256": _sha256(input_bytes),
                 "transport_plan_sha256": _sha256(_canonical_json(planned)),
                 "status_revalidated": False, "stable_entrypoints_revalidated": True,
@@ -1620,6 +1694,8 @@ def validate_clients(
     rpm_public_cert: Path,
     expected_version: str | None = None,
     verify_installed_cli: bool = False,
+    entrypoint_path: str = COMPOSER.REPOSITORY_ENTRYPOINT_PATH,
+    verify_stable_entrypoint: bool = False,
     channel: str = "preview",
     transport_inputs: Path | None = None,
     test_only: bool = False,
@@ -1633,9 +1709,11 @@ def validate_clients(
             site_root=site_root, snapshot_path=snapshot_path, base_url=base_url,
             transport_inputs=transport_inputs, apt_public_cert=apt_public_cert,
             rpm_public_cert=rpm_public_cert, expected_version=expected_version,
-            verify_installed_cli=verify_installed_cli, test_only=test_only,
+            verify_installed_cli=verify_installed_cli,
+            verify_stable_entrypoint=verify_stable_entrypoint, test_only=test_only,
             test_product_sha=test_product_sha, runner=runner, fetcher=fetcher)
-    _require(transport_inputs is None and not test_only and test_product_sha is None,
+    _require(transport_inputs is None and not test_only and test_product_sha is None
+             and not verify_stable_entrypoint,
              "stable-only options require explicit stable mode")
     local = site_root is not None
     _require(local != (base_url is not None),
@@ -1697,6 +1775,7 @@ def validate_clients(
             (status["audit_release_id"], status["control_sha"]),
             certificates["rpm"][1],
             fetcher,
+            entrypoint_path=entrypoint_path,
         )
 
     installed_identity = None
@@ -1879,6 +1958,8 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--test-product-sha")
     parser.add_argument("--expected-version")
     parser.add_argument("--verify-installed-cli", action="store_true")
+    parser.add_argument("--entrypoint-path", default=COMPOSER.REPOSITORY_ENTRYPOINT_PATH)
+    parser.add_argument("--verify-stable-entrypoint", action="store_true")
     parser.add_argument("--apt-public-cert", required=True, type=Path)
     parser.add_argument("--rpm-public-cert", required=True, type=Path)
     return parser
@@ -1897,6 +1978,8 @@ def main(argv: list[str] | None = None) -> int:
             rpm_public_cert=args.rpm_public_cert,
             expected_version=args.expected_version,
             verify_installed_cli=args.verify_installed_cli,
+            entrypoint_path=args.entrypoint_path,
+            verify_stable_entrypoint=args.verify_stable_entrypoint,
         )
     except ClientValidationError as error:
         print(f"production package client validation failed: {error}", file=sys.stderr)

@@ -5,6 +5,11 @@ The intended public endpoint is `https://packages.githubim.com`.
 
 The signed preview channel publishes amd64/x86_64 packages. Preview releases
 are prereleases and should be validated outside production before rollout.
+Once the first stable release is sealed and enabled via
+`manifests/stable-pages.json`, `https://packages.githubim.com/repo` serves the
+**stable** repository setup script by default and
+`https://packages.githubim.com/repo-preview` serves the **preview** repository
+setup script.
 
 ## Install with the package manager
 

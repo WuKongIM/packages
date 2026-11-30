@@ -1514,6 +1514,16 @@ jobs:
             echo "rpm_bootstrap_sha256=$rpm_bootstrap_sha256"
           } >>"$GITHUB_OUTPUT"
 
+      - name: Refuse preview-only Pages upload when stable-pages is enabled
+        if: steps.live.outputs.deploy_needed == 'true'
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [[ -f manifests/stable-pages.json ]] && jq -e '.enabled == true' manifests/stable-pages.json >/dev/null; then
+            echo 'manifests/stable-pages.json is enabled; preview audit is sealed, deploy the composite site via native-package-stable-pages-publish.yml instead' >&2
+            exit 1
+          fi
+
       - name: Configure Pages
         if: steps.live.outputs.deploy_needed == 'true'
         uses: actions/configure-pages@983d7736d9b0ae728b81ab479565c72886d7745b # v5

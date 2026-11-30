@@ -1,0 +1,9 @@
+{
+  "schema": "wukongim.stable_pages_publication/v1",
+  "enabled": false,
+  "status": "awaiting_first_release",
+  "site_limit_bytes": 786432000,
+  "site_warning_bytes": 629145600,
+  "preview_audit_release_id": null,
+  "stable": null
+}
