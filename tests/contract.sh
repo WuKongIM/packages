@@ -28,7 +28,7 @@ jq -e '
   . == {
     schema: "wukongim.native_package_bootstrap/v1",
     enabled: true,
-    version: "1.1.0"
+    version: "1.1.1"
   }
 ' "$BOOTSTRAP_MANIFEST" >/dev/null
 
