@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import hashlib
+import re
 import importlib.util
 import json
 import os
@@ -174,7 +175,11 @@ else:
         self.assertGreater(len(packets), 1000)
         self.assertNotIn(MODULE.ARMOR_BEGIN.encode(), packets)
 
-        changed = raw.replace(b"=be8M", b"=be8N")
+        crc_match = re.search(rb"\n=([A-Za-z0-9+/]{4})\n-----END PGP PUBLIC KEY BLOCK-----", raw)
+        self.assertIsNotNone(crc_match)
+        crc = crc_match.group(1)
+        flipped = crc[:-1] + (b"A" if crc[-1:] != b"A" else b"B")
+        changed = raw.replace(b"\n=" + crc + b"\n", b"\n=" + flipped + b"\n", 1)
         with self.assertRaisesRegex(MODULE.BootstrapBuildError, "checksum"):
             MODULE.dearmor_public_certificate(changed, "APT public certificate")
 

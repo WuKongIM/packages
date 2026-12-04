@@ -560,7 +560,7 @@ repodata.mkdir()
                     ["--import", str(ROOT / "keys/rpm-preview.asc")],
                     stage="TEST ONLY RPM rotation-certificate import",
                 )
-                with mock.patch.object(signer.time, "time", return_value=1_788_279_420):
+                with mock.patch.object(signer.time, "time", return_value=1_796_371_200):
                     verified = signer.rpm_verifying_fingerprints(
                         str(self.fake_bin / "rpm"),
                         str(self.fake_bin / "rpmkeys"),
