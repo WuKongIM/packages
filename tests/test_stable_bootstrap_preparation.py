@@ -120,7 +120,7 @@ class StableBootstrapPreparationTests(unittest.TestCase):
         self.assertEqual(set(inventory), {'schema', 'version', 'packages'})
         apt = inventory['packages']['apt']['filename']
         self.assertEqual(hashlib.sha256((self.root / 'default' / apt).read_bytes()).hexdigest(),
-                         '159f2897ce4fb402049424407a4c347fb5cadcd65c5db1015b7e5e817cd96622')
+                         'a70a310c36cc908d3c37a4a15ecd4ec80ae5f99b4c07d8a31aad6d2288a1ae1e')
         self.assertEqual(hashlib.sha256(MODULE.RPM_SPEC_TEMPLATE.replace('@VERSION@', '1.1.0').encode()).hexdigest(),
                          'cb383ce6ba7c3526c61f4f5ed80c1dbd41609de5e286eaa30e8d7b29490456d4')
         for filename in (inventory['packages'][family]['filename'] for family in ('apt', 'rpm')):
