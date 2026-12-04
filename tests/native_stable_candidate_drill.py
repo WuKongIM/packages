@@ -725,7 +725,7 @@ def pipeline(scratch: Path, trusted: Path, evidence: dict, env: dict) -> None:
     with changed(resolution, mutate_json_anchor(resolution.read_bytes(), ('assets', 0, 'sha256'), wrong_digest)):
         invoke(evidence, 'reject-source-anchor', verifier(composed), env, reject=True)
     control_bootstrap = control / 'manifests/bootstrap-packages.json'
-    with changed(control_bootstrap, mutate_json_anchor(control_bootstrap.read_bytes(), ('version',), '1.1.1')):
+    with changed(control_bootstrap, mutate_json_anchor(control_bootstrap.read_bytes(), ('version',), '9.9.9')):
         invoke(evidence, 'reject-control-anchor', verifier(composed), env, reject=True)
     apt_receipt = composed / 'audit/apt-signing.json'
     for name, path in bad_signatures.items():
