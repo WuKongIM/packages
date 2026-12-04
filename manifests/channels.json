@@ -59,9 +59,9 @@
         "not_before": null
       },
       "publication": {
-        "operation": "add_release",
-        "audit_release_id": 462254390,
-        "base_audit_release_id": 456314413,
+        "operation": "update_bootstrap",
+        "audit_release_id": 468840090,
+        "base_audit_release_id": 462254390,
         "target_version": "3.0.0-beta.30"
       }
     },
