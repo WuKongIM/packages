@@ -498,4 +498,176 @@ class CompositeSealRejectionTest(unittest.TestCase):
                     with self.assertRaisesRegex((P.PlanningError,P.C.CompositionError,ValueError),reason):
                         P.make_plan(path,composite=True,test_only=True)
 
+
+class CompositePreviewUpdateBootstrapTest(unittest.TestCase):
+    """Composite planning must accept a sealed update_bootstrap preview snapshot."""
+
+    def _build_update_bootstrap_preview(self, root: Path, *, audit_id: int = 20, base_id: int = 10,
+                                        version: str = '3.1.0-rc.1', bootstrap_version: str = '1.1.0'):
+        from tests import test_compose_package_site as F
+        from test_plan_object_storage_publication import digest
+        root.mkdir(parents=True)
+        f = F.Fixture(root)
+        deb = b'deb-v1'
+        unsigned, signed = b'unsigned-deb-v1', b'signed-deb-v1'
+        item = F.release(version, deb, unsigned, source_release_id=100 + base_id,
+                         package_release_id=base_id)
+        f.write_inventory({version: item}, {'apt': {version: deb}, 'rpm': {version: signed}},
+                          audit_id=audit_id, active=[version], retained=[], new=[])
+        f.write_base(base_id, [item], {'apt': {version: deb}, 'rpm': {version: signed}},
+                     {version: True}, {'phase': 'none', 'version': None, 'not_before': None})
+        f.write_control([item], operation='update_bootstrap', audit_id=audit_id, base_id=base_id,
+                        target=version, active=[version], retained=[], new=[], removed=[],
+                        not_before=None)
+        f.write_bootstrap_inventory(
+            new=True, version=bootstrap_version, apt_source=b'apt-bootstrap-v2',
+            rpm_source=b'unsigned-rpm-bootstrap-v2', rpm_published=b'signed-rpm-bootstrap-v2',
+        )
+        f.write_apt({version: deb}, [version])
+        f.write_rpm({version: signed}, [version], [], unsigned_payloads={})
+        repodata = f.rpm_tree / 'preview/el/9/x86_64/repodata'
+        repomd = (repodata / 'repomd.xml').read_text()
+        for path in list(repodata.glob('*.xml')):
+            if path.name == 'repomd.xml':
+                continue
+            name = digest(path.read_bytes()) + '-' + path.name
+            repomd = repomd.replace('repodata/' + path.name, 'repodata/' + name)
+            path.rename(path.with_name(name))
+        (repodata / 'repomd.xml').write_text(repomd)
+        rpm_receipt = json.loads(f.rpm_receipt.read_text())
+        rpm_receipt['result']['repodata'] = [F.artifact(p, 'repodata/' + p.name)
+                                             for p in sorted(repodata.iterdir())]
+        f.rpm_receipt.write_bytes(canonical(rpm_receipt))
+        P.C.compose(f.args())
+        control = root / 'control'
+        control.mkdir()
+        for relative, source in {
+            'manifests/channels.json': f.channels,
+            'manifests/preview-signing.json': f.signing,
+            'manifests/signing-toolchain.json': f.signing_toolchain,
+            'keys/apt-preview.asc': f.apt_public_cert,
+            'keys/rpm-preview.asc': f.rpm_public_cert,
+        }.items():
+            target = control / relative
+            target.parent.mkdir(exist_ok=True)
+            shutil.copyfile(source, target)
+        (control / 'manifests/bootstrap-packages.json').write_bytes(canonical({
+            'schema': 'wukongim.native_package_bootstrap/v1', 'enabled': True,
+            'version': bootstrap_version,
+        }))
+        audit = f.output / 'audit'
+        shutil.copyfile(f.plan, audit / 'plan.json')
+        site = f.output / 'site'
+        apt_receipt = json.loads(f.apt_receipt.read_text())
+        for key, rel_name in [('inrelease', 'InRelease'), ('release', 'Release'),
+                              ('release_gpg', 'Release.gpg')]:
+            rel = 'dists/preview/' + rel_name
+            apt_receipt['result'][key] = F.artifact(site / 'apt' / rel, rel)
+        (audit / 'apt-signing.json').write_bytes(canonical(apt_receipt))
+        rpm_receipt = json.loads(f.rpm_receipt.read_text())
+        site_repodata = site / 'rpm/preview/el/9/x86_64/repodata'
+        rpm_receipt['result']['repodata'] = [F.artifact(p, 'repodata/' + p.name)
+                                             for p in sorted(site_repodata.iterdir())]
+        (audit / 'rpm-signing.json').write_bytes(canonical(rpm_receipt))
+        archive = root / f'wukongim-preview-r{audit_id}-site.tar'
+        receipt_path = root / f'wukongim-preview-r{audit_id}-receipt.json'
+        P.R.snapshot_archive.create_snapshot(source_dir=f.output, archive_path=archive)
+        P.R.create_audit_receipt(
+            output_path=receipt_path, channels_path=control / 'manifests/channels.json',
+            signing_path=control / 'manifests/preview-signing.json',
+            signing_toolchain_path=control / 'manifests/signing-toolchain.json',
+            apt_public_cert_path=control / 'keys/apt-preview.asc',
+            rpm_public_cert_path=control / 'keys/rpm-preview.asc',
+            source_attestations_path=None, plan_path=audit / 'plan.json',
+            apt_receipt_path=audit / 'apt-signing.json',
+            rpm_receipt_path=audit / 'rpm-signing.json', archive_path=archive,
+        )
+        receipt = json.loads(receipt_path.read_text())
+        self.assertIsNone(receipt['source'])
+        self.assertFalse((audit / 'source-attestations').exists())
+        descriptor = {
+            'archive': str(archive), 'receipt': str(receipt_path), 'control_dir': str(control),
+            'audit_release_id': audit_id, 'control_sha': F.CONTROL_SHA,
+            'archive_sha256': digest(archive.read_bytes()), 'archive_size': archive.stat().st_size,
+            'receipt_sha256': digest(receipt_path.read_bytes()),
+            'snapshot_sha256': receipt['archive']['snapshot_sha256'],
+            'source': {
+                'repository': 'WuKongIM/WuKongIM', 'version': version,
+                'release_id': item['source_release_id'], 'source_sha': item['source_sha'],
+            },
+            'control_files_sha256': {p.relative_to(control).as_posix(): digest(p.read_bytes())
+                                     for p in sorted(control.rglob('*')) if p.is_file()},
+        }
+        return descriptor, receipt_path
+
+    def test_composite_accepts_update_bootstrap_preview_and_enforces_anchor_guards(self):
+        from test_plan_object_storage_publication import InputSnapshot, digest
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp).resolve()
+            base_preview = InputSnapshot(root / 'base-preview')
+            stable = StableTransportFixture(root / 'stable', base_preview, 4242)
+            preview_desc, receipt_path = self._build_update_bootstrap_preview(root / 'preview-bootstrap')
+            verifier = load('verify-stable-seal-inputs.py')
+
+            composite_path = root / 'composite-inputs.json'
+            composite_inputs = {
+                'schema': 'wukongim.object_storage_plan_inputs/v2', 'channel': 'composite',
+                'test_only': True,
+                'current': {
+                    'preview': {'channel': 'preview', 'snapshot': preview_desc},
+                    'stable': stable.descriptor,
+                },
+                'retain': [],
+            }
+            composite_path.write_bytes(canonical(composite_inputs))
+            with mock.patch.object(verifier, 'verify_candidate'), \
+                 mock.patch.object(P, '_load', return_value=verifier):
+                plan = P.make_plan(composite_path, composite=True, test_only=True)
+            self.assertEqual(plan['current_audit_release_ids'], {'preview': 20, 'stable': 4242})
+            preview_identities = [item for item in plan['snapshots'] if item['channel'] == 'preview']
+            self.assertEqual(len(preview_identities), 1)
+            self.assertEqual(preview_identities[0]['audit_release_id'], 20)
+            self.assertEqual(preview_identities[0]['source'], preview_desc['source'])
+            self.assertFalse(any(
+                item['source'].get('channel') != 'stable'
+                and item['source']['member'].startswith('audit/source-attestations/')
+                for item in plan['snapshot_objects']
+            ))
+
+            # Standalone preview planning must continue rejecting update_bootstrap.
+            standalone_path = root / 'standalone-inputs.json'
+            standalone_path.write_bytes(canonical({
+                'schema': 'wukongim.object_storage_plan_inputs/v1', 'channel': 'preview',
+                'current': preview_desc, 'retain': [],
+            }))
+            with self.assertRaisesRegex(P.PlanningError, 'only add_release'):
+                P.make_plan(standalone_path)
+
+            # Source anchor disagreeing with channels.json must be rejected.
+            bad_source = dict(preview_desc, source=dict(preview_desc['source'], source_sha='f' * 40))
+            composite_inputs['current']['preview']['snapshot'] = bad_source
+            composite_path.write_bytes(canonical(composite_inputs))
+            with mock.patch.object(verifier, 'verify_candidate'), \
+                 mock.patch.object(P, '_load', return_value=verifier), \
+                 self.assertRaisesRegex(P.PlanningError, 'source identity differs from independent anchor'):
+                P.make_plan(composite_path, composite=True, test_only=True)
+
+            # An update_bootstrap receipt carrying unexpected source evidence must be rejected.
+            original_receipt = receipt_path.read_bytes()
+            mutated = json.loads(original_receipt)
+            mutated['source'] = {
+                'release_id': preview_desc['source']['release_id'],
+                'source_sha': preview_desc['source']['source_sha'],
+            }
+            mutated_raw = canonical(mutated)
+            receipt_path.write_bytes(mutated_raw)
+            bad_receipt_desc = dict(preview_desc, receipt_sha256=digest(mutated_raw))
+            composite_inputs['current']['preview']['snapshot'] = bad_receipt_desc
+            composite_path.write_bytes(canonical(composite_inputs))
+            with mock.patch.object(verifier, 'verify_candidate'), \
+                 mock.patch.object(P, '_load', return_value=verifier), \
+                 self.assertRaisesRegex(P.PlanningError, 'update_bootstrap receipt must not contain source evidence'):
+                P.make_plan(composite_path, composite=True, test_only=True)
+
+
 if __name__=='__main__': unittest.main()
