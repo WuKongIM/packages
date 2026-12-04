@@ -197,7 +197,8 @@ def _snapshot(item: dict[str, Any], base: Path, *, allow_update_bootstrap: bool 
                 f'control file SHA-256 differs from independent anchor: {relative}')
     # The receipt helper checks byte relationships. Composer adds the explicit
     # preview-only version/capacity and disabled-stable scope restrictions.
-    channels_control = C.validate_channels(C.load_json(control / 'manifests/channels.json', 'channels control'))
+    channels_raw = C.load_json(control / 'manifests/channels.json', 'channels control')
+    C.validate_channels(channels_raw)
     archive_facts = checked_file(archive, 'archive', maximum_bytes=item['archive_size'],
                                  expected_size=item['archive_size'])
     require(archive_facts['sha256'] == item['archive_sha256'], 'archive SHA-256 differs from independent anchor')
@@ -216,7 +217,7 @@ def _snapshot(item: dict[str, Any], base: Path, *, allow_update_bootstrap: bool 
     if operation == 'update_bootstrap':
         require(source is None, 'update_bootstrap receipt must not contain source evidence')
         target_version = receipt['plan']['target_version']
-        matched = [rel for rel in channels_control['channels']['preview']['releases']
+        matched = [rel for rel in channels_raw['channels']['preview']['releases']
                    if rel['version'] == target_version]
         require(len(matched) == 1 and {
             'repository': R.SOURCE_REPOSITORY, 'version': target_version,
