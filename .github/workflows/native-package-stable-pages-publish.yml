@@ -475,12 +475,27 @@ jobs:
                   rel: facts(bundle / "preview/control" / rel)["sha256"]
                   for rel in control_files
               },
-              "source": {
-                  "repository": "WuKongIM/WuKongIM",
-                  "version": p_rec_obj["plan"]["target_version"],
-                  "release_id": p_rec_obj["source"]["release_id"],
-                  "source_sha": p_rec_obj["source"]["source_sha"],
-              },
+              "source": (
+                  {
+                      "repository": "WuKongIM/WuKongIM",
+                      "version": p_rec_obj["plan"]["target_version"],
+                      "release_id": p_rec_obj["source"]["release_id"],
+                      "source_sha": p_rec_obj["source"]["source_sha"],
+                  }
+                  if p_rec_obj.get("source") is not None
+                  else next(
+                      {
+                          "repository": "WuKongIM/WuKongIM",
+                          "version": rel["version"],
+                          "release_id": rel["source_release_id"],
+                          "source_sha": rel["source_sha"],
+                      }
+                      for rel in json.loads(
+                          (bundle / "preview/control/manifests/channels.json").read_text(encoding="utf-8")
+                      )["channels"]["preview"]["releases"]
+                      if rel["version"] == p_rec_obj["plan"]["target_version"]
+                  )
+              ),
           }
 
           s_res = bundle / "stable/resolution.json"

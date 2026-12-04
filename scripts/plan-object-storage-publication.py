@@ -184,7 +184,7 @@ def _metadata_closure(root: Path, control: Path, receipt: dict[str, Any]) -> tup
     return files, immutable
 
 
-def _snapshot(item: dict[str, Any], base: Path) -> dict[str, Any]:
+def _snapshot(item: dict[str, Any], base: Path, *, allow_update_bootstrap: bool = False) -> dict[str, Any]:
     archive = local_path(item['archive'], base, 'archive')
     receipt_path = local_path(item['receipt'], base, 'receipt')
     control = local_path(item['control_dir'], base, 'control directory')
@@ -197,7 +197,7 @@ def _snapshot(item: dict[str, Any], base: Path) -> dict[str, Any]:
                 f'control file SHA-256 differs from independent anchor: {relative}')
     # The receipt helper checks byte relationships. Composer adds the explicit
     # preview-only version/capacity and disabled-stable scope restrictions.
-    C.validate_channels(C.load_json(control / 'manifests/channels.json', 'channels control'))
+    channels_control = C.validate_channels(C.load_json(control / 'manifests/channels.json', 'channels control'))
     archive_facts = checked_file(archive, 'archive', maximum_bytes=item['archive_size'],
                                  expected_size=item['archive_size'])
     require(archive_facts['sha256'] == item['archive_sha256'], 'archive SHA-256 differs from independent anchor')
@@ -208,13 +208,25 @@ def _snapshot(item: dict[str, Any], base: Path) -> dict[str, Any]:
     require(receipt.get('control_sha') == item['control_sha'], 'control identity differs from independent anchor')
     require(receipt.get('archive', {}).get('snapshot_sha256') == item['snapshot_sha256'],
             'snapshot identity differs from independent anchor')
-    require(receipt.get('plan', {}).get('operation') == 'add_release',
+    operation = receipt.get('plan', {}).get('operation')
+    allowed_ops = ('add_release', 'update_bootstrap') if allow_update_bootstrap else ('add_release',)
+    require(operation in allowed_ops,
             'only add_release audit snapshots are supported by this planner')
     source = receipt.get('source')
-    require(isinstance(source, dict) and {
-        'repository': R.SOURCE_REPOSITORY, 'version': receipt['plan']['target_version'],
-        'release_id': source.get('release_id'), 'source_sha': source.get('source_sha'),
-    } == item['source'], 'source identity differs from independent anchor')
+    if operation == 'update_bootstrap':
+        require(source is None, 'update_bootstrap receipt must not contain source evidence')
+        target_version = receipt['plan']['target_version']
+        matched = [rel for rel in channels_control['channels']['preview']['releases']
+                   if rel['version'] == target_version]
+        require(len(matched) == 1 and {
+            'repository': R.SOURCE_REPOSITORY, 'version': target_version,
+            'release_id': matched[0]['source_release_id'], 'source_sha': matched[0]['source_sha'],
+        } == item['source'], 'source identity differs from independent anchor')
+    else:
+        require(isinstance(source, dict) and {
+            'repository': R.SOURCE_REPOSITORY, 'version': receipt['plan']['target_version'],
+            'release_id': source.get('release_id'), 'source_sha': source.get('source_sha'),
+        } == item['source'], 'source identity differs from independent anchor')
     with tempfile.TemporaryDirectory(prefix='wk-object-storage-plan-') as temporary:
         root = Path(temporary) / 'snapshot'
         summary = R.snapshot_archive.extract_snapshot(
@@ -236,7 +248,7 @@ def _snapshot(item: dict[str, Any], base: Path) -> dict[str, Any]:
             rpm_public_cert_path=control / 'keys/rpm-preview.asc',
             plan_path=root / 'audit/plan.json', apt_receipt_path=root / 'audit/apt-signing.json',
             rpm_receipt_path=root / 'audit/rpm-signing.json',
-            source_attestations_path=root / 'audit/source-attestations',
+            source_attestations_path=(root / 'audit/source-attestations' if operation == 'add_release' else None),
         )
         require(verified == receipt, 'receipt changed while validating snapshot')
         files, immutable = _metadata_closure(root, control, verified)
@@ -437,7 +449,7 @@ def make_composite_plan(input_path: Path, test_only: bool, output_path: Path | N
     snapshots=[]
     for raw in descriptors:
         if raw['channel']=='preview':
-            snapshot=_snapshot(raw['snapshot'],input_path.parent)
+            snapshot=_snapshot(raw['snapshot'],input_path.parent,allow_update_bootstrap=True)
             snapshot['identity']['channel']='preview'
             for obj in snapshot['objects']: obj['source']['channel']='preview'
         else:
