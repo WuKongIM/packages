@@ -258,6 +258,11 @@ def main(argv: list[str] | None = None) -> int:
                 "--primary-fingerprint", apt_roles["primary_fingerprint"],
                 "--signing-subkey-fingerprint", apt_roles["signing_subkeys"]["current"],
                 "--next-signing-subkey-fingerprint", apt_roles["signing_subkeys"]["next"],
+                *[
+                    arg
+                    for h in apt_roles["signing_subkeys"]["historical"]
+                    for arg in ("--historical-signing-subkey-fingerprint", h)
+                ],
                 "--secret-subkey-base64-file", "/secrets/key.b64",
                 "--passphrase-file", "/secrets/pass.txt",
                 "--input-root", "/input",
@@ -293,6 +298,11 @@ def main(argv: list[str] | None = None) -> int:
                 "--primary-fingerprint", rpm_roles["primary_fingerprint"],
                 "--signing-subkey-fingerprint", rpm_roles["signing_subkeys"]["current"],
                 "--next-signing-subkey-fingerprint", rpm_roles["signing_subkeys"]["next"],
+                *[
+                    arg
+                    for h in rpm_roles["signing_subkeys"]["historical"]
+                    for arg in ("--historical-signing-subkey-fingerprint", h)
+                ],
                 "--secret-subkey-base64-file", "/secrets/key.b64",
                 "--passphrase-file", "/secrets/pass.txt",
                 "--input-root", "/input",

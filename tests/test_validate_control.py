@@ -294,7 +294,7 @@ class ValidateControlTest(unittest.TestCase):
                 {
                     "schema": "wukongim.native_package_bootstrap/v1",
                     "enabled": True,
-                    "version": "1.1.1",
+                    "version": "1.1.2",
                 },
                 bootstrap,
             )

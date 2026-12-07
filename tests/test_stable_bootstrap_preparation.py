@@ -80,11 +80,11 @@ class StableBootstrapPreparationTests(unittest.TestCase):
         self.assertEqual(inventory['schema'], 'wukongim.stable_bootstrap_preparation/v1')
         self.assertEqual(inventory['channel'], 'stable')
         self.assertIs(inventory['published'], False)
-        self.assertEqual(inventory['version'], '1.1.1')
+        self.assertEqual(inventory['version'], '1.1.2')
         apt, rpm = inventory['packages']['apt'], inventory['packages']['rpm']
         self.assertEqual(apt['name'], 'wukongim-archive-keyring-stable')
         self.assertEqual(rpm['name'], 'wukongim-release-stable')
-        self.assertEqual(rpm['repository_path'], 'rpm/stable/el/9/x86_64/Packages/wukongim-release-stable-1.1.1-1.noarch.rpm')
+        self.assertEqual(rpm['repository_path'], 'rpm/stable/el/9/x86_64/Packages/wukongim-release-stable-1.1.2-1.noarch.rpm')
         package = self.root / 'output' / apt['filename']
         members = MODULE._parse_ar(package.read_bytes())
         control = MODULE._inspect_tar_gzip(members['control.tar.gz'], 'control')
@@ -120,7 +120,7 @@ class StableBootstrapPreparationTests(unittest.TestCase):
         self.assertEqual(set(inventory), {'schema', 'version', 'packages'})
         apt = inventory['packages']['apt']['filename']
         self.assertEqual(hashlib.sha256((self.root / 'default' / apt).read_bytes()).hexdigest(),
-                         '6a0d45d6c989c83519590fe7d55614d0156fc6ceb64260b05c3ffd7afcb88722')
+                         'f39ba8fe1ab03aa1a04424be2bea32daa62580df8c6c679d25f3e3226311e7fa')
         self.assertEqual(hashlib.sha256(MODULE.RPM_SPEC_TEMPLATE.replace('@VERSION@', '1.1.0').encode()).hexdigest(),
                          'cb383ce6ba7c3526c61f4f5ed80c1dbd41609de5e286eaa30e8d7b29490456d4')
         for filename in (inventory['packages'][family]['filename'] for family in ('apt', 'rpm')):
