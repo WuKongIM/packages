@@ -1957,14 +1957,16 @@ def candidate_keys(control_root: Path) -> dict[str, dict[str, Any]]:
         control_root/'keys/apt-preview.asc', control_root/'keys/rpm-preview.asc')
     result = {}
     for family, path, primary, subkeys in stable:
-        require(subkeys['historical'] == [], 'first candidate does not support historical keys or rotation')
+        historical = sorted_strings(
+            subkeys['historical'], f'stable.{family}.signing_subkeys.historical'
+        )
         result[family] = {
             'path': f'keys/{family}-stable.asc',
             **hash_file(path, family+' stable certificate', maximum_bytes=1024*1024),
             'primary_fingerprint': primary,
             'current_signing_subkey_fingerprint': subkeys['current'],
             'next_signing_subkey_fingerprint': subkeys['next'],
-            'historical_signing_subkey_fingerprints': [],
+            'historical_signing_subkey_fingerprints': historical,
         }
     fingerprints = []
     for keys in (preview, result):
