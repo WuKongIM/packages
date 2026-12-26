@@ -130,7 +130,7 @@ RPM_CLIENTS = (
         "rocky-linux-9",
         # The init variant contains systemd, which satisfies the package's
         # runtime dependency while the reviewed repository remains offline.
-        "quay.io/rockylinux/rockylinux@sha256:10735f9284b009935789fef340596912df2693492e9b4cdca487d2079ae7b642",
+        "quay.io/rockylinux/rockylinux@sha256:f521285349d7df9d29c408f721cda90cec37eabf26940d6d5d6edd208e14db36",
     ),
     (
         "alma-linux-9",
